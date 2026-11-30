@@ -1,0 +1,22 @@
+# deps + build
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# env + secrets (keeper keypair is DEVNET ONLY and still never committed)
+.env
+.env.local
+.env.*.local
+keeper/.env
+keeper/devnet-wallet.json
+keeper/spike/devnet-wallet.json
+**/devnet-wallet.json
+
+# keeper runtime state
+keeper/state/
+
+# OS / editor
+.DS_Store
+*.log
