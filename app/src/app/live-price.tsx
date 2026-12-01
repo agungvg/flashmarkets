@@ -9,14 +9,7 @@
 // created 2026-12-01 12:44 WIB); odds/volume/countdown on the card stay demo
 // until the keeper feed API lands (Day 3).
 import { useEffect, useState } from "react";
-
-const PURPLE_LIGHT = "#ae88ff";
-const GOLD = "#f5b301";
-const MUTED = "#8291a0";
-const TEXT = "#ffffff";
-const GREEN_TEXT = "#4ade80";
-const RED_TEXT = "#f87171";
-const BORDER = "#232323";
+import { DARK, LIGHT, type Theme } from "./theme";
 
 type Pt = { t: number; close: number };
 
@@ -35,7 +28,14 @@ async function fetchCloses(): Promise<Pt[]> {
 
 const fmt = (n: number) => `$${n.toFixed(2)}`;
 
-export default function LivePricePanel({ strike }: { strike: number }) {
+export default function LivePricePanel({
+  strike,
+  light = false,
+}: {
+  strike: number;
+  light?: boolean;
+}) {
+  const t: Theme = light ? LIGHT : DARK;
   const [data, setData] = useState<Pt[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,7 +65,7 @@ export default function LivePricePanel({ strike }: { strike: number }) {
 
   // --- chart geometry (viewBox 560x160, same frame as the old static SVG) ---
   let chart: React.ReactNode = (
-    <div style={{ padding: "48px 0", textAlign: "center", color: MUTED, fontSize: 13 }}>
+    <div style={{ padding: "48px 0", textAlign: "center", color: t.muted, fontSize: 13 }}>
       {error ? `Live chart unavailable (${error}) — retrying…` : "Loading live chart…"}
     </div>
   );
@@ -92,17 +92,17 @@ export default function LivePricePanel({ strike }: { strike: number }) {
           </linearGradient>
         </defs>
         <path d={area} fill="url(#areaFill)" />
-        <line x1="0" y1={sy} x2="560" y2={sy} stroke={GOLD} strokeWidth="1.5" strokeDasharray="6 5" />
-        <text x="552" y={Math.max(sy - 8, 12)} fill={GOLD} fontSize="11" fontWeight="700" textAnchor="end">
+        <line x1="0" y1={sy} x2="560" y2={sy} stroke={t.gold} strokeWidth="1.5" strokeDasharray="6 5" />
+        <text x="552" y={Math.max(sy - 8, 12)} fill={t.gold} fontSize="11" fontWeight="700" textAnchor="end">
           Strike {fmt(strike)}
         </text>
-        <polyline points={pts} fill="none" stroke={PURPLE_LIGHT} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
-        <circle cx="560" cy={y(last)} r="4.5" fill={PURPLE_LIGHT} stroke="#0a0a0a" strokeWidth="2" />
-        <text x="552" y={Math.min(y(last) + 20, 152)} fill={TEXT} fontSize="12" fontWeight="700" textAnchor="end">
+        <polyline points={pts} fill="none" stroke={t.purpleLight} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx="560" cy={y(last)} r="4.5" fill={t.purpleLight} stroke={t.chartBg} strokeWidth="2" />
+        <text x="552" y={Math.min(y(last) + 20, 152)} fill={t.text} fontSize="12" fontWeight="700" textAnchor="end">
           {fmt(last)}
         </text>
-        <text x="8" y="20" fill={MUTED} fontSize="11">{fmt(hi)}</text>
-        <text x="8" y="152" fill={MUTED} fontSize="11">{fmt(lo)}</text>
+        <text x="8" y="20" fill={t.muted} fontSize="11">{fmt(hi)}</text>
+        <text x="8" y="152" fill={t.muted} fontSize="11">{fmt(lo)}</text>
       </svg>
     );
   }
@@ -111,30 +111,30 @@ export default function LivePricePanel({ strike }: { strike: number }) {
     <>
       <div style={{ display: "flex", gap: 32, marginTop: 16, flexWrap: "wrap" }}>
         <div>
-          <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>Strike (price to beat)</p>
+          <p style={{ fontSize: 12, color: t.muted, margin: 0 }}>Strike (price to beat)</p>
           <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>{fmt(strike)}</p>
         </div>
         <div>
-          <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>SOL now</p>
+          <p style={{ fontSize: 12, color: t.muted, margin: 0 }}>SOL now</p>
           <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>
             {last != null ? fmt(last) : "—"}
           </p>
         </div>
         <div>
-          <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>S−K distance</p>
+          <p style={{ fontSize: 12, color: t.muted, margin: 0 }}>S−K distance</p>
           <p
             style={{
               fontSize: 18,
               fontWeight: 700,
               margin: "2px 0 0",
-              color: diff == null ? MUTED : diff >= 0 ? GREEN_TEXT : RED_TEXT,
+              color: diff == null ? t.muted : diff >= 0 ? t.greenText : t.redText,
             }}
           >
             {diff == null ? "—" : `${diff >= 0 ? "+" : "−"}$${Math.abs(diff).toFixed(2)}`}
           </p>
         </div>
         <div>
-          <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>Volume</p>
+          <p style={{ fontSize: 12, color: t.muted, margin: 0 }}>Volume</p>
           <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>$1,240</p>
         </div>
       </div>
@@ -142,15 +142,15 @@ export default function LivePricePanel({ strike }: { strike: number }) {
       <div
         style={{
           marginTop: 16,
-          background: "#0a0a0a",
-          border: `1px solid ${BORDER}`,
+          background: t.chartBg,
+          border: `1px solid ${t.border}`,
           borderRadius: 14,
           padding: "12px 8px 4px",
         }}
       >
         {chart}
       </div>
-      <p style={{ margin: "8px 0 0", fontSize: 12, color: MUTED }}>
+      <p style={{ margin: "8px 0 0", fontSize: 12, color: t.muted }}>
         {error && !data
           ? "Live price feed down — retrying every 15s."
           : "Live SOL/USD · Coinbase 1m candles · refreshes every 15s."}
