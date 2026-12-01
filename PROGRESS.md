@@ -22,20 +22,20 @@
 - RFS 'Perps and onchain trading' (primary, Toly) + 'Game-day mode for prediction markets' (category, Kyle Samani). Applied to README, BUILD-BRIEF §6, app tagline. Official page: https://solana.com/request-for-startups (published 9 Nov 2026, 11 ideas). NOTE: live page order differs from the screenshot — cite by title, not number.
 
 ## Day 2 — QUEUED (Lyso tap 2026-12-01 ~11:18 WIB: "Ya, antrein Day 2 buat slot kosong berikutnya")
-- Brief: `DAY2-BRIEF.md` (factory + keeper hardened, code-only while SOL is 0; dry-run 1-hour proof; faucet re-check max 1/hour; ONE on-chain cycle only if SOL lands). Watcher armed: launches into the first genuinely free slot (finished = final report/rc=0, never a bare PID death). Provider Dahl first, fallback nvidia-thomas, then Z.AI once. When Day 2 finishes, the slot returns to the bounty queue.
+- Brief: `DAY2-BRIEF.md` (factory + keeper hardened; dry-run 1-hour proof; faucet re-check max 1/hour; ONE on-chain cycle only if SOL lands). **UPDATE 11:20 WIB: Lyso funded the keeper with 5 SOL (verified on-chain) — SOL blocker LIFTED; the Day 2 worker runs ONE full on-chain cycle per brief §1f.** Watcher armed: launches into the first genuinely free slot (finished = final report/rc=0, never a bare PID death). Provider Dahl first, fallback nvidia-thomas, then Z.AI once. When Day 2 finishes, the slot returns to the bounty queue. **Slot rule CONFIRMED by main chat 11:25 WIB: the freed slot goes to Day 2 first, NOT the next bounty.**
 - Watcher armed 11:19 WIB: both slots busy (Yahoo bouncer 10728/hermes 10975, SynFutures bouncer 19275/hermes 19370 — both alive, logs growing). Poll loop `day2-watcher.sh` running, checks every 10 min, log `day2-watcher.log`, deadline 21:00 WIB.
 
 ## Day 2 readiness check — 2026-12-01 ~11:17 WIB (parent)
 - Keeper wallet GHGvRiYq5KvD3kQRPFEv56z6MgUQXJ98jUcGRsNjXR1u: SOL 0; mUSDC **2,000 verified on-chain** via public RPC (1 token account EsLGXtDDwrkbtN892exfrHRhpbz6G26En46keAiB6omP — NOT the ATA; the faucet creates a non-ATA token account. Swap code must not assume the ATA holds the mUSDC).
 - pm-AMM faucet re-claimed ~11:16 WIB (role builder): ok:true, 1,000 mUSDC credited, sol:0 solSkipped:"reserve" — SOL reserve STILL empty. Spike still blocked on SOL.
-- Vercel: VERCEL_TOKEN absent — deploy still blocked.
+- Vercel: DEPLOYED LIVE 2026-12-01 ~11:37 WIB (Lyso tap "Import GitHub ke Vercel"): project **flashmarkets** (https://vercel.com/agungvg/flashmarkets, Hobby, no payment), production URL **https://flashmarkets.vercel.app** — Ready, from scaffold @ 7b1b5be, build 46s, page verified rendering (market card, YES/NO buttons, leaderboard). Auto-deploy ON push to scaffold (Production Branch Tracking = scaffold). Root Directory `app`, Framework Next.js, 3 NEXT_PUBLIC_ env vars set (RPC / program ID / mUSDC mint). First import attempt deployed default branch main (README-only) and failed as expected — ignore that failed deployment in history. Identity verification needed the 6-digit code to agungpermana8886@gmail.com (Lyso supplied 943022 in chat); GitHub sudo needed to add flashmarkets to the Vercel GitHub App's selected repos (was 4, now 5).
 - OrbitFlare: Free plan (10 RPS) as of 10:33 WIB; Developer upgrade unconfirmed (Discord ticket follow-up still on Lyso).
 - Infra healthy: gateway PID 2861, wheelhouse 200, proxies 12/12 OK; Yahoo worker running.
 - OrbitFlare free node limits: getTransaction fails ("Transaction history is not available from this node"); getTokenAccountsByOwner scan aborts ("results limit or deadline exceeded") — use public RPC for tx history + token scans, or direct ATA reads.
 
-## Next steps (when SOL available)
-1. Fund keeper wallet with ≥0.05 devnet SOL (from organisers / hackathon SOL reserve).
-2. Run `keeper/spike/index.cjs` (or `keeper/spike-no-airdrop.cjs` with funded wallet) — full 5-min cycle.
+## Next steps
+1. ~~Fund keeper wallet with ≥0.05 devnet SOL~~ — DONE 11:20 WIB: Lyso funded 5 SOL (verified on-chain).
+2. Run the full 5-min on-chain cycle (Day 2 worker, brief §1f; or parent-run `keeper/spike/spike-full.cjs` — ATA transfer first, since the 2,000 mUSDC sits in a non-ATA account).
 3. Record all tx hashes + Solscan devnet links here.
-4. Commit + push to branch `scaffold`.
-5. Vercel skeleton deploy (if non-interactive auth works).
+4. Commit + push to branch `scaffold` (auto-deploys to Vercel).
+5. ~~Vercel skeleton deploy~~ — DONE 11:37 WIB: https://flashmarkets.vercel.app live.
