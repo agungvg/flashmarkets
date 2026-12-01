@@ -78,10 +78,58 @@ function computeYesPrice(reserveYes: number, reserveNo: number, lEff: number): n
 }
 
 /**
- * Fetch resolution data from Pyth Hermes for a settled market.
- * Uses the historical endpoint /v2/updates/price/<endTs> to get the exact endTs read.
- * Returns { resolvePrice, resolveEma, stalenessSecs } or undefined if unavailable.
+ * Decode the few fields needed to SELECT a market, straight from the raw
+ * account bytes getProgramAccounts already returned — no extra RPC call.
+ *
+ * Offsets are absolute byte positions in the 443-byte market account
+ * (verified live 2026-12-02 against two on-chain markets: a live one and a
+ * resolved-NO one — endTs/startTs/resolved/winningSide all matched):
+ *   startTs i64 @176, endTs i64 @184, resolved bool @312, winningSide u8 @313.
+ *
+ * WHY THIS EXISTS: the program now holds 2,513 market accounts. The old code
+ * called client.fetchMarket() once PER account (2,513 sequential RPC
+ * round-trips per 15s poll), so a poll never finished and the featured card
+ * showed "No live market right now" forever — even with a live market
+ * on-chain. Now selection is local; fetchMarket runs only for the chosen
+ * candidate(s): 1 call for the active market, ≤5 for settled.
  */
+function decodeMarketBasics(
+  data: Buffer | Uint8Array,
+): { startTs: number; endTs: number; resolved: boolean; winningSide: number } | null {
+  try {
+    if (!data || data.length < 314) return null;
+    const view = new DataView(
+      (data as Uint8Array).buffer,
+      (data as Uint8Array).byteOffset,
+      (data as Uint8Array).byteLength,
+    );
+    return {
+      startTs: Number(view.getBigInt64(176, true)),
+      endTs: Number(view.getBigInt64(184, true)),
+      resolved: view.getUint8(312) !== 0,
+      winningSide: view.getUint8(313),
+    };
+  } catch {
+    return null;
+  }
+}
+
+type ProgramMarketAccount = {
+  pubkey: PublicKey;
+  account: { data: Buffer | Uint8Array };
+};
+
+/** One getProgramAccounts call for the whole poll — shared by both selectors. */
+async function fetchMarketAccounts(
+  rpcUrl: string,
+): Promise<ProgramMarketAccount[]> {
+  const conn = new Connection(rpcUrl, "confirmed");
+  const accounts = await conn.getProgramAccounts(PROGRAM_ID, {
+    filters: [{ dataSize: MARKET_DATA_SIZE }],
+    encoding: "base64",
+  });
+  return (accounts ?? []) as unknown as ProgramMarketAccount[];
+}
 async function fetchResolutionData(endTs: number): Promise<{
   resolvePrice: number;
   resolveEma: number;
@@ -111,90 +159,87 @@ async function fetchResolutionData(endTs: number): Promise<{
 }
 
 async function fetchActiveMarketFromChain(
-  rpcUrl: string,
+  accounts: ProgramMarketAccount[],
+  conn: Connection,
 ): Promise<{ market: LiveMarket; pda: PublicKey } | null> {
-  const conn = new Connection(rpcUrl, "confirmed");
-
-  // Fetch ALL market PDAs in one call using dataSize filter
-  const accounts = await conn.getProgramAccounts(PROGRAM_ID, {
-    filters: [{ dataSize: MARKET_DATA_SIZE }],
-    encoding: "base64",
-  });
-
   if (!accounts || accounts.length === 0) return null;
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
-  // Use PmAmmClient for decoding — handle errors per-market
-  const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
-
-  let best: { market: LiveMarket; pda: PublicKey; endTs: number } | null = null;
-
-  for (const { pubkey } of accounts) {
-    let m: MarketAccount | null = null;
-    try {
-      m = await client.fetchMarket(pubkey);
-    } catch {
-      continue;
-    }
-    if (!m) continue;
-
-    const endTs = m.endTs.toNumber();
-    const isExpired = nowSecs >= endTs;
-
+  // Select locally from the raw bytes — no RPC per account.
+  // We want the market closest to expiring that is still live or just-ended.
+  let bestPda: PublicKey | null = null;
+  let bestEndTs = Number.POSITIVE_INFINITY;
+  for (const { pubkey, account } of accounts) {
+    const basics = decodeMarketBasics(account.data);
+    if (!basics) continue;
+    const isExpired = nowSecs >= basics.endTs;
     // Skip fully settled (claimed) markets
-    if (isExpired && m.resolved && m.winningSide !== 0) continue;
+    if (isExpired && basics.resolved && basics.winningSide !== 0) continue;
+    if (basics.endTs < bestEndTs) {
+      bestEndTs = basics.endTs;
+      bestPda = pubkey;
+    }
+  }
+  if (!bestPda) return null;
 
-    // We want the market closest to expiring that is still live or just-ended
-    if (!best || endTs < best.endTs) {
-      const startTs = m.startTs.toNumber();
-      const lZero = Number(m.lZero);
-      const lEff = lZero * Math.sqrt(Math.max(endTs - nowSecs, 1));
-      const lLast = lZero * Math.sqrt(Math.max(endTs - m.lastAccrualTs.toNumber(), 1));
-      const scale = lLast > 0 ? lEff / lLast : 1;
-      const reserveYes = Number(m.reserveYes) * scale;
-      const reserveNo = Number(m.reserveNo) * scale;
-      const yesPrice = computeYesPrice(reserveYes, reserveNo, lEff);
+  // One RPC call: full decode of the chosen market only.
+  const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
+  let m: MarketAccount | null = null;
+  try {
+    m = await client.fetchMarket(bestPda);
+  } catch {
+    return null;
+  }
+  if (!m) return null;
 
-      // Fetch resolution data if market is resolved
-      let resolvePrice: number | undefined;
-      let resolveEma: number | undefined;
-      let stalenessSecs: number | undefined;
-      if (m.resolved && m.winningSide !== 0) {
-        const resData = await fetchResolutionData(endTs);
-        if (resData) {
-          resolvePrice = resData.resolvePrice;
-          resolveEma = resData.resolveEma;
-          stalenessSecs = resData.stalenessSecs;
-        }
-      }
+  const endTs = m.endTs.toNumber();
+  const isExpired = nowSecs >= endTs;
+  const startTs = m.startTs.toNumber();
+  const lZero = Number(m.lZero);
+  const lEff = lZero * Math.sqrt(Math.max(endTs - nowSecs, 1));
+  const lLast = lZero * Math.sqrt(Math.max(endTs - m.lastAccrualTs.toNumber(), 1));
+  const scale = lLast > 0 ? lEff / lLast : 1;
+  const reserveYes = Number(m.reserveYes) * scale;
+  const reserveNo = Number(m.reserveNo) * scale;
+  const yesPrice = computeYesPrice(reserveYes, reserveNo, lEff);
+  void yesPrice;
 
-      const live: LiveMarket = {
-        marketPda: pubkey,
-        market: m,
-        name: bufferToName(m.name as unknown as number[]),
-        strike: extractStrike(bufferToName(m.name as unknown as number[])),
-        initialPriceBps: m.initialPriceBps,
-        startTs,
-        endTs,
-        countdownSecs: Math.max(endTs - nowSecs, 0),
-        expired: isExpired,
-        resolved: m.resolved,
-        winningSide: m.winningSide,
-        reserveYes,
-        reserveNo,
-        lEff,
-        totalLpShares: Number(m.totalLpShares),
-        // Resolution data fetched from Pyth Hermes
-        resolvePrice,
-        resolveEma,
-        stalenessSecs,
-      };
-      best = { market: live, pda: pubkey, endTs };
+  // Fetch resolution data if market is resolved
+  let resolvePrice: number | undefined;
+  let resolveEma: number | undefined;
+  let stalenessSecs: number | undefined;
+  if (m.resolved && m.winningSide !== 0) {
+    const resData = await fetchResolutionData(endTs);
+    if (resData) {
+      resolvePrice = resData.resolvePrice;
+      resolveEma = resData.resolveEma;
+      stalenessSecs = resData.stalenessSecs;
     }
   }
 
-  return best ?? null;
+  const live: LiveMarket = {
+    marketPda: bestPda,
+    market: m,
+    name: bufferToName(m.name as unknown as number[]),
+    strike: extractStrike(bufferToName(m.name as unknown as number[])),
+    initialPriceBps: m.initialPriceBps,
+    startTs,
+    endTs,
+    countdownSecs: Math.max(endTs - nowSecs, 0),
+    expired: isExpired,
+    resolved: m.resolved,
+    winningSide: m.winningSide,
+    reserveYes,
+    reserveNo,
+    lEff,
+    totalLpShares: Number(m.totalLpShares),
+    // Resolution data fetched from Pyth Hermes
+    resolvePrice,
+    resolveEma,
+    stalenessSecs,
+  };
+  return { market: live, pda: bestPda };
 }
 
 /**
@@ -203,23 +248,30 @@ async function fetchActiveMarketFromChain(
  * Fetches resolution data from Pyth Hermes for each market.
  */
 async function fetchSettledMarkets(
-  rpcUrl: string,
+  accounts: ProgramMarketAccount[],
+  conn: Connection,
   limit = 5,
 ): Promise<LiveMarket[]> {
-  const conn = new Connection(rpcUrl, "confirmed");
-  const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
-
-  const accounts = await conn.getProgramAccounts(PROGRAM_ID, {
-    filters: [{ dataSize: MARKET_DATA_SIZE }],
-    encoding: "base64",
-  });
-
   if (!accounts || accounts.length === 0) return [];
 
   const nowSecs = Math.floor(Date.now() / 1000);
+
+  // Select locally from the raw bytes: resolved markets, newest first.
+  const picked: { pubkey: PublicKey; endTs: number }[] = [];
+  for (const { pubkey, account } of accounts) {
+    const basics = decodeMarketBasics(account.data);
+    if (!basics || !basics.resolved) continue;
+    picked.push({ pubkey, endTs: basics.endTs });
+  }
+  picked.sort((a, b) => b.endTs - a.endTs);
+  const chosen = picked.slice(0, limit);
+  if (chosen.length === 0) return [];
+
+  const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
   const results: LiveMarket[] = [];
 
-  for (const { pubkey } of accounts) {
+  // One RPC call per chosen market only (≤5), not per account on-chain.
+  for (const { pubkey } of chosen) {
     let m: MarketAccount | null = null;
     try {
       m = await client.fetchMarket(pubkey);
@@ -293,8 +345,11 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchActiveMarketFromChain(rpcUrl);
-      const settledResult = await fetchSettledMarkets(rpcUrl, 5);
+      // One getProgramAccounts call per poll, shared by both selectors.
+      const conn = new Connection(rpcUrl, "confirmed");
+      const accounts = await fetchMarketAccounts(rpcUrl);
+      const result = await fetchActiveMarketFromChain(accounts, conn);
+      const settledResult = await fetchSettledMarkets(accounts, conn, 5);
       if (result) {
         setMarket(result.market);
       } else {

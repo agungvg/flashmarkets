@@ -1,7 +1,18 @@
 {
   "version": 1,
-  "nextCreateTs": 1796155141,
-  "active": null,
+  "nextCreateTs": 1796169215,
+  "active": {
+    "marketId": 167408467469026,
+    "marketPda": "FJs4MwngQS4id9UBixzAp3zjbW6u2Xfjp6V7S773jH8c",
+    "name": "SOL > $72.48 @1796168899",
+    "strike": 72.4812724,
+    "initialPriceBps": 5000,
+    "createAggPrice": 72.4812724,
+    "createTx": "3MUL4Te9qwe5H6S8PQsVJjjGhBAfVUtUZQ3c8VtLjUrn461oW6D3vV79tLTyvr8wYVtw3gHfaMHEt8zktPouAMyX",
+    "startTs": 1796168899,
+    "endTs": 1796169215,
+    "status": "created"
+  },
   "history": [
     {
       "marketId": 121485183840737,
@@ -749,9 +760,31 @@
       "resolveEmaAbsent": false,
       "lpResidualTx": "5pPbdZUwhuGY2vEjGPg8mvFpCZPJ4ujB22MtrjqqCovADELH5dd9X5QZVS2T6CjQf98NGNv688eYMJ4xgRbUYp5u",
       "claimTx": "2av3MAUgA4k4qjsHb6YNiXcZK5QjhB2vAs6seAnXYDpGtyyj2Hxvh5CaFTBRH3DZpAncabimHStAFX6JqZfEcSa9"
+    },
+    {
+      "marketId": 237854244231998,
+      "marketPda": "GfQ8fv8hzy6uiqSA396QbWUJvP8R2qqBFVRDCRkFNq23",
+      "name": "SOL > $72.49 @1796168554",
+      "strike": 72.49224875,
+      "initialPriceBps": 5000,
+      "createAggPrice": 72.49224875,
+      "createTx": "2ie5AanmGzH1EJQWA2G3EWARo6TJbt85xt2j1zz9E6VjPxAPFTKfu6ucPLNhdtJ8nqMySaZ6vgLa6N5XkZBXefFS",
+      "startTs": 1796168554,
+      "endTs": 1796168870,
+      "status": "claimed",
+      "resolveTx": "VCxQQLd8cdm6WqE3hQ5qZPiv9ZGzUeLqRMDiZZUNHXFZXNYBAU15c65TvycvpVCucfhThnHXyQQB66EiYHVPPLs",
+      "resolveSide": "yes",
+      "resolvePrice": 72.7270683,
+      "resolveEma": 72.7270683,
+      "resolvePublishTime": 1796168890,
+      "stalenessSecs": -20,
+      "resolveAttempts": 1,
+      "resolveEmaAbsent": false,
+      "lpResidualTx": "5AYDjSgHpDsD3MLBEPxmLcFvGtssYAZ9NAmFMHKNyYM4BUY4gJEYAaTwESYWZufnWDZjgEmNBPnMCq1oW4m3c55t",
+      "claimTx": "5oBZoJ29eg2xdAqSKyEMbsXKBSFCiFaH5dwFCojAJqGZJqmE7FgRWSkTMokWeyL4DG4hdZEJeGpmTJGSz6D3AvHj"
     }
   ],
-  "lastRunTs": 1796153216,
+  "lastRunTs": 1796168965,
   "lastFaucetTs": 1796106850,
   "liquidityInitialized": false
 }

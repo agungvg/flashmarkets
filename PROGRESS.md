@@ -154,3 +154,10 @@
 - **Two `useSwap.ts` bugs fixed:** (1) YES/NO ATAs must be created before the swap (0xbc4 AccountNotInitialized on a fresh burner); (2) compute budget 400k → 800k (swap consumes ~400k and starved). Build re-verified clean.
 - **All 11 close-out txs verified err=null on devnet.** State: history 34, active null. Keeper: SOL 3.8396, mUSDC 7,909.90.
 - **Still open for Day 4:** the fresh-browser E2E (fund → buy → claim in a real browser, not node scripts); verify the live Vercel deploy shows the real feed after this commit lands.
+
+## Day 4 — live-feed bug found + fixed (2026-12-02 ~06:43–06:52 WIB)
+- **Vercel check (fresh browser, 06:43–06:45 WIB):** page loads clean, but the featured card showed "No live market right now" while keeper market `GfQ8fv8h…` (strike $72.4922) was LIVE on-chain. Demo cards + leaderboard still DEMO-labeled, "Just settled" empty.
+- **Root cause (verified):** `useLiveMarket` called `client.fetchMarket()` once PER account — 2,513 sequential RPC round-trips per 15s poll — so a poll never finished. The deployed chunk IS the Day 3 code, and `/api/rpc` works (live `getMarket` returned the real market; live `getProgramAccounts` returned 2,513 accounts incl. the keeper's market in 9.5s). The `dataSize: 443` filter is correct (account is exactly 443 bytes).
+- **Fix (this commit):** decode `endTs`/`resolved`/`winningSide` locally from the account bytes the poll already fetched (offsets 184/312/313, verified against one live + one resolved market), select locally, then `fetchMarket` only the chosen candidate (1 call) / top 5 settled; one `getProgramAccounts` per poll shared by both selectors. Build re-verified clean.
+- **Keeper stream Day 4:** started 06:42 WIB; first market `GfQ8fv8h…` resolved **YES** @ $72.7271 (strike $72.4922), resolve tx `VCxQQLd8cdm6WqE3hQ5qZPiv9ZGzUeLqRMDiZZUNHXFZXNYBAU15c65TvycvpVCucfhThnHXyQQB66EiYHVPPLs`, residuals + claim done, moved to history. Stream still running (verify history count after deploy check).
+- **Still to verify:** fresh-browser check that the featured card now shows a real market once this fix deploys.
