@@ -7,10 +7,13 @@
 // (NOT solid green/red). Header: 2 rows + recent-trades ticker. Market cards:
 // question, outcome pills (label + multiplier + %), thin % bar, meta row
 // (⚡ NEW, $ liq., comments, clock + expiry, bookmark). "Why Trust" 3 cards.
-// ALL values are static DEMO placeholders — no market logic yet, no pm-AMM
-// client, no swaps, no chain reads. Day 3 wires each section to the live
-// market feed + burner wallet. Demo data is labeled DEMO on the page.
+// Price panel (stats + chart) is LIVE since 2026-12-01 ~13:05 WIB: Coinbase
+// SOL-USD 1m candles via ./live-price (keyless; Binance 451s from this
+// infra, Hermes needs a key that must never ship to the browser). Everything
+// else is still static DEMO — odds/volume/countdown wire to the keeper feed
+// on Day 3. Demo data is labeled DEMO on the page.
 import type { CSSProperties } from "react";
+import LivePricePanel from "./live-price";
 
 // --- Probly palette (pixel-sampled live) ------------------------------------
 const BG = "#0a0a0a";
@@ -354,44 +357,7 @@ export default function Home() {
               </div>
             </div>
 
-            <div style={{ display: "flex", gap: 32, marginTop: 16, flexWrap: "wrap" }}>
-              <div>
-                <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>Strike (price to beat)</p>
-                <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>$73.42</p>
-              </div>
-              <div>
-                <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>SOL now</p>
-                <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>$73.18</p>
-              </div>
-              <div>
-                <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>S−K distance</p>
-                <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0", color: RED_TEXT }}>−$0.24</p>
-              </div>
-              <div>
-                <p style={{ fontSize: 12, color: MUTED, margin: 0 }}>Volume</p>
-                <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>$1,240</p>
-              </div>
-            </div>
-
-            {/* Chart — real SVG line + dashed strike line. */}
-            <div style={{ marginTop: 16, background: "#0a0a0a", border: `1px solid ${BORDER}`, borderRadius: 14, padding: "12px 8px 4px" }}>
-              <svg viewBox="0 0 560 160" width="100%" height="160" role="img" aria-label="SOL price chart with strike line at $73.42">
-                <defs>
-                  <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#8a52ff" stopOpacity="0.28" />
-                    <stop offset="100%" stopColor="#8a52ff" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <path d="M0,60 L70,66 L140,58 L210,74 L280,68 L350,82 L420,76 L490,88 L560,84 L560,160 L0,160 Z" fill="url(#areaFill)" />
-                <line x1="0" y1="70" x2="560" y2="70" stroke={GOLD} strokeWidth="1.5" strokeDasharray="6 5" />
-                <text x="552" y="62" fill={GOLD} fontSize="11" fontWeight="700" textAnchor="end">Strike $73.42</text>
-                <polyline points="0,60 70,66 140,58 210,74 280,68 350,82 420,76 490,88 560,84" fill="none" stroke={PURPLE_LIGHT} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
-                <circle cx="560" cy="84" r="4.5" fill={PURPLE_LIGHT} stroke="#0a0a0a" strokeWidth="2" />
-                <text x="552" y="104" fill={TEXT} fontSize="12" fontWeight="700" textAnchor="end">$73.18</text>
-                <text x="8" y="20" fill={MUTED} fontSize="11">$73.60</text>
-                <text x="8" y="152" fill={MUTED} fontSize="11">$73.00</text>
-              </svg>
-            </div>
+            <LivePricePanel strike={73.42} />
 
             <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
               <button style={{ ...outcomePill, background: GREEN_TINT, borderColor: GREEN_BORDER, color: GREEN_TEXT, padding: "14px 18px", fontSize: 15 }} disabled>
