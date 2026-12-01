@@ -1,18 +1,7 @@
 {
   "version": 1,
   "nextCreateTs": 1796108272,
-  "active": {
-    "marketId": 99377605385991,
-    "marketPda": "FQakM8xfx44HCg8mTXbhsvZsbVwfEgL6VmFgSv34d24E",
-    "name": "SOL > $73.06 @1796107955",
-    "strike": 73.05889801000001,
-    "initialPriceBps": 5000,
-    "createAggPrice": 73.05889801000001,
-    "createTx": "63ex5r4js4d7vnCGPVs3sbZ7vboHw5FgCqjHXd3T9vMvQDFF79hgGJUoq99GxXVCfHmf3zwHNsSfDekbC6QEAVjz",
-    "startTs": 1796107955,
-    "endTs": 1796108272,
-    "status": "created"
-  },
+  "active": null,
   "history": [
     {
       "marketId": 121485183840737,
@@ -166,9 +155,31 @@
       "resolveEmaAbsent": false,
       "claimTx": null,
       "lpResidualTx": "3KkYEbBsqtvjiFRrc9AE6m7F25ZWG4dbciqxWnTn5CdQBLMRa6ef1GFg9CeNxeTxoJvwK1df9PBmUqWtFrJNuRLJ"
+    },
+    {
+      "marketId": 99377605385991,
+      "marketPda": "FQakM8xfx44HCg8mTXbhsvZsbVwfEgL6VmFgSv34d24E",
+      "name": "SOL > $73.06 @1796107955",
+      "strike": 73.05889801000001,
+      "initialPriceBps": 5000,
+      "createAggPrice": 73.05889801000001,
+      "createTx": "63ex5r4js4d7vnCGPVs3sbZ7vboHw5FgCqjHXd3T9vMvQDFF79hgGJUoq99GxXVCfHmf3zwHNsSfDekbC6QEAVjz",
+      "startTs": 1796107955,
+      "endTs": 1796108272,
+      "status": "claimed",
+      "resolveTx": "mgHpnFUSnk8cDgw6Ce9mfo72yqcwBWGrwmRj35gq7Z1YNabAssw8WZtuXU3yKNecav3bdmPt8pmUvrevegYfCis",
+      "resolveSide": "yes",
+      "resolvePrice": 73.1963309,
+      "resolveEma": 73.1963309,
+      "resolvePublishTime": 1796108272,
+      "stalenessSecs": 0,
+      "resolveAttempts": 1,
+      "resolveEmaAbsent": false,
+      "lpResidualTx": "sM9R7qGSaUp383WWfxvyJRRpGjMrnKkgA9X31rkzxA4UyVsFxHEAYEyQpRUe7Th52mKwsppkt4m8ffuBt7Qb4BN",
+      "claimTx": "5km1c4r1dwgTyDRqU5uBmAswYre9Ke3gdXVxnybpvWsnwjohnSdBiYP2j7PL4WWd11e3yYGAjQaCy3WwYaDmuSwd"
     }
   ],
   "lastRunTs": 1796108064,
-  "lastFaucetTs": 0,
+  "lastFaucetTs": 1796106850,
   "liquidityInitialized": false
 }

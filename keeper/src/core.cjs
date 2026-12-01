@@ -143,36 +143,35 @@ class KeeperEngine {
     const state = this.store.state;
     const active = state.active;
     if (!active || active.status !== "resolved") return { claimed: false };
-    // claimWinnings rejects with 0x1776 when the caller holds no winning
-    // shares — observed 5/5 on no-trader markets (the keeper only holds the
-    // LP seed). That is "nothing to claim", NOT a failure: it must not block
-    // the residuals claim or strand the market in "resolved" (the old code
-    // threw here, which crashed the keeper loop on every claim). Any other
-    // error still throws so the next tick retries.
-    let sig = null;
-    try {
-      sig = await this.deps.claimWinnings(active.marketPda);
-    } catch (e) {
-      if (/0x1776/.test(e.message || "")) {
-        this.log(`CLAIM winnings: none held (0x1776), skipping to residuals`);
-      } else {
-        throw e;
-      }
-    }
-    active.status = "claimed";
-    active.claimTx = sig;
-    // Creator residuals: the keeper seeded this market, so it owns them.
-    // Best-effort only — a residuals failure must never fail the claim step
-    // (e.g. zero residuals, or a dep without the method like the fake deps).
+    // ORDER (fixed 2026-12-01, Day 2 gate-check finding): residuals FIRST,
+    // then winnings. claimLpResiduals returns the market's YES/NO share
+    // tokens to the keeper; claimWinnings redeems the WINNING shares for
+    // mUSDC. The old order (winnings first) always 0x1776'd because the
+    // shares were still in the pool — stranding ~50 mUSDC of YES shares per
+    // market (~600 mUSDC over 12 resolved markets). A 0x1776 on the winnings
+    // pass now means genuinely no winning shares (e.g. already redeemed):
+    // log + continue. Any other error still throws so the next tick retries.
     if (this.deps.claimLpResiduals) {
       try {
         const rSig = await this.deps.claimLpResiduals(active.marketPda);
         active.lpResidualTx = rSig;
         this.log(`LP-RESIDUALS ${active.marketPda} tx ${rSig}`);
       } catch (e) {
-        this.log(`LP residuals claim skipped/failed (winnings already claimed): ${e.message}`);
+        this.log(`LP residuals claim skipped/failed: ${e.message}`);
       }
     }
+    let sig = null;
+    try {
+      sig = await this.deps.claimWinnings(active.marketPda);
+    } catch (e) {
+      if (/0x1776/.test(e.message || "")) {
+        this.log(`CLAIM winnings: none held (0x1776) after residuals`);
+      } else {
+        throw e;
+      }
+    }
+    active.status = "claimed";
+    active.claimTx = sig;
     this.log(`CLAIM ${active.marketPda} tx ${sig} — moving to history`);
     state.history.push({ ...active });
     state.active = null;
