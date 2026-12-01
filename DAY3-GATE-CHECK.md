@@ -136,7 +136,8 @@ be committed** — they embed a live secret for a wallet holding 990 mUSDC.
 They stay untracked scratch.
 
 **Commit:** Day 3 code + this file + PROGRESS.md + keeper state committed to
-scaffold as (see `git log`); Vercel auto-deploys from scaffold.
+scaffold as `0ad0f46` (pushed 2026-12-02 ~03:12 WIB, 9 files, +2119/−67);
+Vercel auto-deploys from scaffold.
 
 ## What Day 4 must still prove
 
