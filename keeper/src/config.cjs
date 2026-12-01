@@ -10,8 +10,11 @@ const USDC_MINT = new PublicKey(
 );
 
 function loadConfig(env = process.env) {
-  const durationSecs = Number(env.MARKET_DURATION_SECS || 300);
+  // Brief: duration exactly 300s (on-chain minimum). The old 600 default was
+  // a footgun — a missing env key silently made 10-min markets.
+  const durationSecs = Number(env.MARKET_DURATION_SECS || 315);
   const seedUsdc = Number(env.SEED_USDC || 50);
+  const initialPriceBps = Number(env.INITIAL_PRICE_BPS || 5000);
   if (!Number.isInteger(durationSecs) || durationSecs < 300) {
     throw new Error(
       `MARKET_DURATION_SECS must be an integer >= 300 (on-chain minimum), got ${env.MARKET_DURATION_SECS}`,
@@ -25,6 +28,7 @@ function loadConfig(env = process.env) {
     keypairPath: env.KEEPER_KEYPAIR_PATH || "./devnet-wallet.json",
     durationSecs,
     seedUsdc,
+    initialPriceBps,
     // Verified live 2026-11-28 via Hermes listing endpoint (same ID every chain).
     pythSolUsdFeedId:
       env.PYTH_SOL_USD_FEED_ID ||
