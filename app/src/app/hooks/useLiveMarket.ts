@@ -167,20 +167,32 @@ async function fetchActiveMarketFromChain(
   const nowSecs = Math.floor(Date.now() / 1000);
 
   // Select locally from the raw bytes — no RPC per account.
-  // We want the market closest to expiring that is still live or just-ended.
-  let bestPda: PublicKey | null = null;
-  let bestEndTs = Number.POSITIVE_INFINITY;
+  // Prefer a LIVE market (closest to expiring); otherwise the most recently
+  // ended one (just-ended, awaiting resolve). Never the oldest expired
+  // account: with 2,513 markets on-chain, smallest-endTs overall grabs an
+  // ancient expired market (wrong strike, "Expired" card) instead of the
+  // keeper's current one — that is what the first re-verification showed.
+  let livePda: PublicKey | null = null;
+  let liveEndTs = Number.POSITIVE_INFINITY;
+  let endedPda: PublicKey | null = null;
+  let endedEndTs = 0;
   for (const { pubkey, account } of accounts) {
     const basics = decodeMarketBasics(account.data);
     if (!basics) continue;
     const isExpired = nowSecs >= basics.endTs;
     // Skip fully settled (claimed) markets
     if (isExpired && basics.resolved && basics.winningSide !== 0) continue;
-    if (basics.endTs < bestEndTs) {
-      bestEndTs = basics.endTs;
-      bestPda = pubkey;
+    if (!isExpired) {
+      if (basics.endTs < liveEndTs) {
+        liveEndTs = basics.endTs;
+        livePda = pubkey;
+      }
+    } else if (basics.endTs > endedEndTs) {
+      endedEndTs = basics.endTs;
+      endedPda = pubkey;
     }
   }
+  const bestPda = livePda ?? endedPda;
   if (!bestPda) return null;
 
   // One RPC call: full decode of the chosen market only.

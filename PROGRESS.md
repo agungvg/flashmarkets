@@ -161,3 +161,8 @@
 - **Fix (this commit):** decode `endTs`/`resolved`/`winningSide` locally from the account bytes the poll already fetched (offsets 184/312/313, verified against one live + one resolved market), select locally, then `fetchMarket` only the chosen candidate (1 call) / top 5 settled; one `getProgramAccounts` per poll shared by both selectors. Build re-verified clean.
 - **Keeper stream Day 4:** started 06:42 WIB; first market `GfQ8fv8h…` resolved **YES** @ $72.7271 (strike $72.4922), resolve tx `VCxQQLd8cdm6WqE3hQ5qZPiv9ZGzUeLqRMDiZZUNHXFZXNYBAU15c65TvycvpVCucfhThnHXyQQB66EiYHVPPLs`, residuals + claim done, moved to history. Stream still running (verify history count after deploy check).
 - **Still to verify:** fresh-browser check that the featured card now shows a real market once this fix deploys.
+
+## Day 4 — selection bug, second fix (2026-12-02 ~06:55–07:00 WIB)
+- **Re-verification (fresh browser, 06:53–06:55 WIB):** the feed now loads a market (the N+1 fix works), BUT it picked an ancient expired market (`4nMfm4NA…tejTiN`, strike $0.00, status EXPIRED, Trade disabled) — and showed WAITING again right after reload (poll takes ~10s, the check looked too fast).
+- **Root cause:** selection picked smallest `endTs` overall. With 2,513 markets on-chain, that grabs the oldest expired account instead of the keeper's current one.
+- **Fix (this commit):** prefer a LIVE market (smallest `endTs` among `endTs > now`); otherwise the most recently ended one (largest `endTs` among expired, not fully settled). Build re-verified clean. Re-verification pending after this deploy lands.
