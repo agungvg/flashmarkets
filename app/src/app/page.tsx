@@ -197,6 +197,35 @@ const metaRow: CSSProperties = {
   color: MUTED,
 };
 
+// --- Mobile (≤760px): stack everything the desktop grid holds side-by-side.
+// Inline styles beat plain classes, so the overrides below use !important.
+// Added after the 2026-12-01 "di hp masih kacau" report: the live grid's
+// fixed 320px trade panel had crushed the market card to ~40px wide, and the
+// header row (logo + search + promo + button) forced ~730px page width.
+const mobileCss = `
+@media (max-width: 760px) {
+  .fm-wrap { padding-left: 16px !important; padding-right: 16px !important; }
+  .fm-card { padding: 16px !important; }
+  .fm-header-row { flex-wrap: wrap !important; gap: 10px !important; }
+  .fm-search { order: 3 !important; flex: 1 1 100% !important; max-width: none !important; }
+  .fm-promo { display: none !important; }
+  .fm-get-started { margin-left: auto !important; }
+  .fm-hero-h1 { font-size: 24px !important; }
+  .fm-live-grid { grid-template-columns: 1fr !important; }
+  .fm-grid-3 { grid-template-columns: 1fr !important; }
+  .fm-pills { flex-direction: column !important; }
+  .fm-meta { flex-wrap: wrap !important; row-gap: 8px !important; }
+  .fm-filters { overflow-x: auto !important; scrollbar-width: none !important; }
+  .fm-filters::-webkit-scrollbar { display: none !important; }
+  .fm-settled { flex-wrap: wrap !important; }
+  .fm-settled { flex-direction: column !important; align-items: flex-start !important; }
+  .fm-settled-pay { text-align: left !important; }
+  .fm-lb-streak { display: none !important; }
+  .fm-catnav, .fm-ticker { scrollbar-width: none !important; }
+  .fm-catnav::-webkit-scrollbar, .fm-ticker::-webkit-scrollbar { display: none !important; }
+}
+`;
+
 function SplitBar({ yesPct }: { yesPct: number }) {
   return (
     <div style={splitBar}>
@@ -226,14 +255,14 @@ function MarketCard({
   live?: boolean;
 }) {
   return (
-    <div style={card}>
+    <div style={card} className="fm-card">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
         <h3 style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.35, margin: 0 }}>
           {question}
         </h3>
         <span style={{ fontSize: 16, color: MUTED, flexShrink: 0, cursor: "not-allowed" }}>🔖</span>
       </div>
-      <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+      <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
         <button style={{ ...outcomePill, background: GREEN_TINT, borderColor: GREEN_BORDER, color: GREEN_TEXT }} disabled>
           <span>↗ Yes {yesPct}¢</span>
           <span style={{ background: "rgba(0,0,0,0.35)", borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>{yesPct}%</span>
@@ -248,7 +277,7 @@ function MarketCard({
         <span style={{ color: RED_TEXT }}>{100 - yesPct}%</span>
       </div>
       <SplitBar yesPct={yesPct} />
-      <div style={metaRow}>
+      <div style={metaRow} className="fm-meta">
         {isNew && <span style={{ ...chip, background: "rgba(138,82,255,0.16)", color: PURPLE_LIGHT }}>⚡ NEW</span>}
         {live && <span style={{ ...chip, background: "rgba(229,72,77,0.16)", color: RED_TEXT }}>● LIVE</span>}
         <span>🔥 {liq} liq.</span>
@@ -262,19 +291,20 @@ function MarketCard({
 export default function Home() {
   return (
     <div style={page}>
-      <div style={wrap}>
+      <style>{mobileCss}</style>
+      <div style={wrap} className="fm-wrap">
         {/* ---- Header, Probly-style: 2 rows, sticky ---- */}
         <header style={header}>
-          <div style={headerRow1}>
+          <div style={headerRow1} className="fm-header-row">
             <div style={logo}>
               <span style={{ color: PURPLE }}>(</span>FlashMarkets<span style={{ color: PURPLE }}>)</span>
             </div>
-            <div style={search}>🔍&nbsp; Search markets…</div>
-            <span style={promoPill}>Solana Hackathon · Dec 1–5</span>
-            <button style={getStartedBtn} disabled>Get Started</button>
+            <div style={search} className="fm-search">🔍&nbsp; Search markets…</div>
+            <span style={promoPill} className="fm-promo">Solana Hackathon · Dec 1–5</span>
+            <button style={getStartedBtn} className="fm-get-started" disabled>Get Started</button>
             <span style={{ fontSize: 20, color: MUTED }}>☰</span>
           </div>
-          <nav style={catNav}>
+          <nav style={catNav} className="fm-catnav">
             <span>🔖 Watchlist</span>
             <span style={{ color: TEXT, fontWeight: 800 }}>Trending</span>
             <span><span style={{ color: "#e5484d" }}>●</span> Live <span style={{ color: "#e5484d" }}>1</span></span>
@@ -287,7 +317,7 @@ export default function Home() {
         </header>
 
         {/* ---- Recent trades ticker ---- */}
-        <div style={ticker}>
+        <div style={ticker} className="fm-ticker">
           <span>Recent trades</span>
           <span>Bought <b style={{ color: GREEN_TEXT }}>Yes $25</b> on SOL Up or Down · 5 min — 2m ago</span>
           <span>Bought <b style={{ color: RED_TEXT }}>No $50</b> on SOL above $73.42 — 6m ago</span>
@@ -296,7 +326,7 @@ export default function Home() {
 
         {/* ---- Hero strip ---- */}
         <div style={{ marginTop: 22 }}>
-          <h1 style={{ fontSize: 26, margin: 0, letterSpacing: "-0.02em" }}>
+          <h1 style={{ fontSize: 26, margin: 0, letterSpacing: "-0.02em" }} className="fm-hero-h1">
             A new 5-minute SOL market, every 5 minutes.
           </h1>
           <p style={{ color: MUTED, margin: "6px 0 0", fontSize: 15 }}>
@@ -307,8 +337,8 @@ export default function Home() {
         </div>
 
         {/* ---- Featured live market + trade panel ---- */}
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: 16, marginTop: 20, alignItems: "start" }}>
-          <section style={card}>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: 16, marginTop: 20, alignItems: "start" }} className="fm-live-grid">
+          <section style={card} className="fm-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
               <div>
                 <span style={{ ...chip, background: "rgba(229,72,77,0.16)", color: RED_TEXT }}>● LIVE</span>{" "}
@@ -363,7 +393,7 @@ export default function Home() {
               </svg>
             </div>
 
-            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
               <button style={{ ...outcomePill, background: GREEN_TINT, borderColor: GREEN_BORDER, color: GREEN_TEXT, padding: "14px 18px", fontSize: 15 }} disabled>
                 <span>↗ Buy Yes — 46¢</span>
                 <span style={{ background: "rgba(0,0,0,0.35)", borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>46%</span>
@@ -385,7 +415,7 @@ export default function Home() {
           </section>
 
           {/* ---- Trade panel ---- */}
-          <aside style={card}>
+          <aside style={card} className="fm-card">
             <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 800 }}>Trade</h3>
             <p style={{ margin: "0 0 14px", fontSize: 13, color: MUTED }}>SOL Up or Down · 5 min · demo</p>
             <div style={{ display: "flex", background: "#0a0a0a", border: `1px solid ${BORDER}`, borderRadius: 999, padding: 4 }}>
@@ -427,7 +457,7 @@ export default function Home() {
           <h2 style={sectionTitle}>SOL Price — 5-min Markets</h2>
           <a style={viewAll} href="#markets">View All ›</a>
         </div>
-        <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+        <div style={{ display: "flex", gap: 8, marginTop: 14 }} className="fm-filters">
           <button style={{ ...filterPill, background: PURPLE, borderColor: PURPLE, color: "#fff" }} disabled>Top Volume</button>
           <button style={filterPill} disabled>Top Volatility</button>
           <button style={filterPill} disabled>Ending Soon</button>
@@ -435,7 +465,7 @@ export default function Home() {
         <p style={{ color: MUTED, fontSize: 13, margin: "10px 0 0" }}>
           A fresh market opens every 5 minutes. Demo data — real windows start when the keeper goes live.
         </p>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 16, marginTop: 12 }} id="markets">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 16, marginTop: 12 }} id="markets" className="fm-grid-3">
           <MarketCard time="11:45" question="Will SOL be above $73.60 in 5 minutes?" yesPct={52} liq="$980" comments={8} expiry="11:45" isNew />
           <MarketCard time="11:50" question="Will SOL be above $73.85 in 5 minutes?" yesPct={38} liq="$410" comments={3} expiry="11:50" />
           <MarketCard time="11:55" question="Will SOL be above $74.10 in 5 minutes?" yesPct={61} liq="$120" comments={1} expiry="11:55" isNew />
@@ -445,7 +475,7 @@ export default function Home() {
         <div style={sectionHead}>
           <h2 style={sectionTitle}>Just settled</h2>
         </div>
-        <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, marginTop: 12 }}>
+        <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, marginTop: 12 }} className="fm-settled">
           <div style={{ ...chip, background: GREEN_TINT, color: GREEN_TEXT, flexShrink: 0 }}>YES WON</div>
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 15, fontWeight: 600 }}>Will SOL be above $73.42 in 5 minutes?</div>
@@ -453,7 +483,7 @@ export default function Home() {
               Resolved $73.51 vs strike $73.42 · Pyth EMA · demo window
             </div>
           </div>
-          <div style={{ textAlign: "right" }}>
+          <div style={{ textAlign: "right" }} className="fm-settled-pay">
             <div style={{ fontSize: 14, fontWeight: 700, color: GREEN_TEXT }}>1 mUSDC / share</div>
             <div style={{ fontSize: 12, color: MUTED }}>claimed via keeper</div>
           </div>
@@ -463,7 +493,7 @@ export default function Home() {
         <div style={sectionHead}>
           <h2 style={sectionTitle}>Why Trust FlashMarkets</h2>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 16, marginTop: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 16, marginTop: 12 }} className="fm-grid-3">
           {[
             ["👛", "Self-custody by design", "Burner wallet, self-custody mUSDC. We never hold your money — withdraw anytime."],
             ["⛓️", "On-chain, end to end", "Every market is created and settled on-chain by the keeper, automatically."],
@@ -496,7 +526,7 @@ export default function Home() {
               <span style={{ fontWeight: 800, width: 28 }}>#{rank}</span>
               <span style={{ flex: 1, fontWeight: 600 }}>{name}</span>
               <span style={{ color: MUTED, width: 90 }}>{wins}</span>
-              <span style={{ color: MUTED, width: 90 }}>{streak}</span>
+              <span style={{ color: MUTED, width: 90 }} className="fm-lb-streak">{streak}</span>
               <span style={{ fontWeight: 700, width: 110, textAlign: "right" }}>{vol}</span>
             </div>
           ))}
