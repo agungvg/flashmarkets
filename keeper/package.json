@@ -1,1 +1,1 @@
-{"dependencies":{"@anchor-lang/core":"^1.0.0","@pm-amm/sdk":"^0.2.0","@solana/spl-token":"^0.4.0","@solana/web3.js":"^1.98.0"},"name":"flashmarkets-keeper","private":true,"scripts":{"spike":"node spike/index.cjs","start":"node src/index.cjs"},"version":"0.1.0"}
+{"dependencies":{"@anchor-lang/core":"^1.0.0","@pm-amm/sdk":"^0.2.0","@solana/spl-token":"^0.4.0","@solana/web3.js":"^1.98.0","dotenv":"^18.0.10"},"name":"flashmarkets-keeper","private":true,"scripts":{"spike":"node spike/index.cjs","start":"node src/index.cjs"},"version":"0.1.0"}

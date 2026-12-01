@@ -4,9 +4,22 @@
 - **OrbitFlare devnet RPC LIVE:** getVersion → solana-core 4.4.1, getSlot 528083945. Egress IP is now **104.29.194.33** (was 104.29.194.187 when whitelisted) — calls still succeed, so the IP whitelist is no longer blocking (API Key Mode active). Do NOT re-whitelist blindly; re-test getVersion after any VM replacement.
 - **Pyth LIVE OK:** SOL/USD aggregate $71.086, EMA $70.744, publishTime fresh. Key "flashmarkets-keeper" works via `Authorization: Bearer` header — `X-Pyth-Api-Key` returns 401. `getSolPrice` takes an options object `{ apiKey }`, NOT a positional string (passing the string gives a false "not set" error).
 - **Repo:** local git init done; remote agungvg/flashmarkets HEAD 324957b (README only). Scaffold pushed to branch `scaffold` — merge to main on GitHub when ready. gh authed as agungvg.
-- **Slots: BOTH FULL** — Dropbox (slot 1) + Chia (slot 2) running. FlashMarkets build worker launches when a slot frees. Tectonic brief also queued behind them.
+- **DNS/Fetch lesson (2026-12-01, from SynFutures gate-check):** this VM's DNS is synthetic — EVERY host resolves to 198.18.254.x (RFC 2544 range), so the Hermes Fetch tool refuses live targets ("Blocked: URL targets a private or internal network"). Workers MUST use `curl` through the egress proxy for live targets; a Fetch "blocked" is NOT a network block. Applies to any live page/API check (RPC calls via node/curl are fine).
+- **Slots / launches:** launch1 (07:51 WIB, Z.AI) froze 0 Thought on stale hermes-update.lock held by Tectonic PID 253041; launch2 (08:10 WIB, Z.AI, guard-ON) froze 0 Thought on Z.AI first-turn hang (11 min idle). VM replacement ~08:21 WIB killed all infra (gateway, proxies, wheelhouse, both workers). Relaunch coordinator waiting on infra recovery, then launch3 on nvidia-thomas first. Day 1 NOT started — no spike cycle, no tx hashes yet.
 - **OrbitFlare Developer upgrade:** pending — team upgrades once the hackathon begins; reminder 08:49 WIB checks the dashboard.
 
-## Day 1 spike (when worker launches)
-- Run `keeper/spike/` — full create → trade → resolve → claim cycle on devnet; record tx hashes + Solscan links here.
-- Then: keeper skeleton hardening, repo + Vercel skeleton deploy.
+## Day 1 spike — 2026-12-01 (this session)
+- **OrbitFlare RPC re-verified:** `getVersion` → solana-core 4.4.1 (via `x-api-key: ORBIT-MDUAOW-465537-739440`).
+- **Pyth live read re-verified:** `getSolPrice({ apiKey })` → aggregate $73.55, EMA $72.47, conf $0.024, publishTime 1796092343 (fresh).
+- **Keeper scaffold verified:** `keeper/src/pyth.cjs` (parsePriceUpdate, isFresh, getSolPrice — 9/9 tests pass), `keeper/src/config.cjs` (validates MARKET_DURATION_SECS ≥ 300, SEED_USDC > 0), `keeper/src/index.cjs` (heartbeat loop, --once validates config).
+- **pm-AMM faucet tested:** POST https://pm-amm-devnet.vercel.app/api/faucet → returns 200 OK with `{ok:true, signature:"...", amount:1000, sol:0, solSkipped:"reserve"}`. USDC (mUSDC) credited reliably; SOL reserve currently empty (both `role:builder` and `role:player`).
+- **Public devnet airdrop:** CLOSED (410 Gone on api.devnet.solana.com, rate-limited on Solana CLI). OrbitFlare RPC does not support `requestAirdrop` method (-32600 Invalid request).
+- **devnet-pow (Proof of Work faucet):** fails to compile on current Rust (wasm-bindgen version mismatch).
+- **BLOCKER:** No devnet SOL for transaction fees (~0.05 SOL needed per market create). All known faucets exhausted. Spike cycle (create → trade → resolve → claim) cannot execute without SOL.
+
+## Next steps (when SOL available)
+1. Fund keeper wallet with ≥0.05 devnet SOL (from organisers / hackathon SOL reserve).
+2. Run `keeper/spike/index.cjs` (or `keeper/spike-no-airdrop.cjs` with funded wallet) — full 5-min cycle.
+3. Record all tx hashes + Solscan devnet links here.
+4. Commit + push to branch `scaffold`.
+5. Vercel skeleton deploy (if non-interactive auth works).
