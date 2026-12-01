@@ -40,6 +40,9 @@ export default function Home() {
         A new 5-minute SOL-price market every 5 minutes, created and resolved
         by machines. No human in the loop.
       </p>
+      <p style={{ fontSize: 13, marginTop: 0, color: "#666" }}>
+        Built for Solana Requests for Startups — Perps and onchain trading.
+      </p>
 
       {/* Live market — the screen centers on this, like Polymarket Up/Down. */}
       <section style={card}>

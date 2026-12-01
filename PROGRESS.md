@@ -9,13 +9,17 @@
 - **OrbitFlare Developer upgrade:** pending — team upgrades once the hackathon begins; reminder 08:49 WIB checks the dashboard.
 
 ## Day 1 spike — 2026-12-01 (this session)
-- **OrbitFlare RPC re-verified:** `getVersion` → solana-core 4.4.1 (via `x-api-key: ORBIT-MDUAOW-465537-739440`).
+- **OrbitFlare RPC re-verified:** `getVersion` → solana-core 4.4.1 (via `x-api-key` header; key lives only in keeper/.env, never in this file).
 - **Pyth live read re-verified:** `getSolPrice({ apiKey })` → aggregate $73.55, EMA $72.47, conf $0.024, publishTime 1796092343 (fresh).
 - **Keeper scaffold verified:** `keeper/src/pyth.cjs` (parsePriceUpdate, isFresh, getSolPrice — 9/9 tests pass), `keeper/src/config.cjs` (validates MARKET_DURATION_SECS ≥ 300, SEED_USDC > 0), `keeper/src/index.cjs` (heartbeat loop, --once validates config).
 - **pm-AMM faucet tested:** POST https://pm-amm-devnet.vercel.app/api/faucet → returns 200 OK with `{ok:true, signature:"...", amount:1000, sol:0, solSkipped:"reserve"}`. USDC (mUSDC) credited reliably; SOL reserve currently empty (both `role:builder` and `role:player`).
 - **Public devnet airdrop:** CLOSED (410 Gone on api.devnet.solana.com, rate-limited on Solana CLI). OrbitFlare RPC does not support `requestAirdrop` method (-32600 Invalid request).
 - **devnet-pow (Proof of Work faucet):** fails to compile on current Rust (wasm-bindgen version mismatch).
 - **BLOCKER:** No devnet SOL for transaction fees (~0.05 SOL needed per market create). All known faucets exhausted. Spike cycle (create → trade → resolve → claim) cannot execute without SOL.
+- **SECURITY (2026-12-01 ~10:28 WIB):** the OrbitFlare license key was written into this file by the Day 1 worker and committed + pushed in 98628b3 to the PUBLIC scaffold branch — the key is exposed on GitHub. ROTATE it in the OrbitFlare dashboard, then put the new key ONLY in keeper/.env (never in any doc). Working-tree copy already cleaned (no key in this file now); git history still holds it until rotated.
+
+## Pitch angle (Lyso tap 2026-12-01 ~10:25 WIB: "Y pakai")
+- RFS 'Perps and onchain trading' (primary, Toly) + 'Game-day mode for prediction markets' (category, Kyle Samani). Applied to README, BUILD-BRIEF §6, app tagline. Official page: https://solana.com/request-for-startups (published 9 Nov 2026, 11 ideas). NOTE: live page order differs from the screenshot — cite by title, not number.
 
 ## Next steps (when SOL available)
 1. Fund keeper wallet with ≥0.05 devnet SOL (from organisers / hackathon SOL reserve).
