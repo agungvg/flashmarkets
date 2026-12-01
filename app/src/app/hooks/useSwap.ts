@@ -1,0 +1,196 @@
+/**
+ * useSwap — execute a pm-AMM swap from the browser's burner wallet.
+ * Uses the burner keypair from localStorage (`fm-burner`) to sign the
+ * transaction locally (no popup, no extension).
+ *
+ * The RPC proxy (/api/rpc) is used for READS only (getting market data).
+ * Writes (swap, claim) go DIRECT to the public devnet RPC — the signed
+ * tx is sent raw and the RPC just broadcasts it; no API key needed.
+ */
+"use client";
+import { useCallback, useState } from "react";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  Transaction,
+  ComputeBudgetProgram,
+} from "@solana/web3.js";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction } from "@solana/spl-token";
+import { PmAmmClient } from "@pm-amm/sdk";
+import type { MarketAccount, SwapDirection } from "@pm-amm/sdk";
+import { quoteSwap, minOutput } from "@/lib/pm-amm/pm-amm-helpers";
+import { PROGRAM_ID, MUSDC_MINT, RPC_URL } from "@/lib/constants";
+
+const PUBLIC_RPC = "https://api.devnet.solana.com";
+
+export interface SwapResult {
+  signature: string;
+  solscanUrl: string;
+  marketPda: string;
+  direction: SwapDirection;
+  amountIn: number; // human mUSDC
+  amountOut: number; // human tokens (YES or NO)
+  avgPrice: number;
+}
+
+export interface SwapError {
+  message: string;
+  code?: string;
+}
+
+export function useSwap() {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<SwapError | null>(null);
+  const [result, setResult] = useState<SwapResult | null>(null);
+
+  /**
+   * Execute a swap. The signer must already be in localStorage as `fm-burner`.
+   *
+   * @param market  — LiveMarket from useLiveMarket
+   * @param side    — "yes" | "no"
+   * @param amountInHuman — amount in human mUSDC units (e.g. 25)
+   */
+  const execute = useCallback(
+    async (
+      market: MarketAccount,
+      marketPda: PublicKey,
+      side: "yes" | "no",
+      amountInHuman: number,
+    ) => {
+      setPending(true);
+      setError(null);
+      setResult(null);
+
+      try {
+        // 1. Load the burner signer from localStorage
+        const storedRaw = localStorage.getItem("fm-burner");
+        if (!storedRaw) throw new Error("No burner wallet found — create one first");
+
+        let secretKey: number[];
+        try {
+          secretKey = JSON.parse(storedRaw).secretKey;
+        } catch {
+          throw new Error("Burner wallet is corrupted — remove and recreate it");
+        }
+        const kp = Keypair.fromSecretKey(Uint8Array.from(secretKey));
+
+        // 2. Set up connection + client
+        const conn = new Connection(PUBLIC_RPC, "confirmed");
+
+        // 3. Determine swap direction and amount in raw 6dp units
+        const direction: SwapDirection =
+          side === "yes" ? "usdcToYes" : "usdcToNo";
+        const amountInRaw = Math.floor(amountInHuman * 1_000_000); // human → raw
+
+        // 4. Get a live quote + minOutput
+        const quote = quoteSwap(market, direction, amountInRaw);
+        const minOutRaw = minOutput(quote);
+
+        // 5. Build the swap transaction
+        const client = PmAmmClient.fromProvider(
+          {
+            connection: conn,
+            publicKey: kp.publicKey,
+            signTransaction: async <T extends Transaction>(tx: T) => {
+              if (tx instanceof Transaction) tx.partialSign(kp);
+              return tx;
+            },
+            signAllTransactions: async <T extends Transaction>(txs: T[]) =>
+              txs.map((tx) => {
+                if (tx instanceof Transaction) tx.partialSign(kp);
+                return tx;
+              }),
+          } as never, // cheat the type a little — we only need ix.* calls
+          PROGRAM_ID,
+          MUSDC_MINT,
+        );
+
+        // Ensure the user's YES and NO token accounts exist.
+        // The swap instruction does NOT auto-create them: a fresh burner
+        // hits AccountNotInitialized (0xbc4) without this step (proven
+        // 2026-12-02 in the Day 3 E2E close-out — the first swap attempt
+        // failed exactly here). Create whichever ATA is missing first.
+        const yesMint = client.yesMint(marketPda);
+        const noMint = client.noMint(marketPda);
+        const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
+        const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+        const ataIxs = [];
+        for (const [ata, mint] of [
+          [userYesAta, yesMint],
+          [userNoAta, noMint],
+        ] as const) {
+          if (!(await conn.getAccountInfo(ata))) {
+            ataIxs.push(
+              createAssociatedTokenAccountInstruction(
+                kp.publicKey,
+                ata,
+                kp.publicKey,
+                mint,
+              ),
+            );
+          }
+        }
+
+        // Build the swap instruction using the client ix builder
+        const swapIx = await client.ix.swap({
+          signer: kp.publicKey,
+          market: marketPda,
+          direction,
+          amountIn: amountInRaw,
+          minOutput: minOutRaw,
+        });
+
+        const tx = new Transaction().add(
+          // 800k units: the swap consumes ~400k, so the old 400k limit
+          // starved it ("Program failed to complete", proven 2026-12-02).
+          ComputeBudgetProgram.setComputeUnitLimit({ units: 800_000 }),
+          ...ataIxs,
+          swapIx,
+        );
+
+        const { blockhash } = await conn.getLatestBlockhash();
+        tx.recentBlockhash = blockhash;
+        tx.feePayer = kp.publicKey;
+
+        // Sign and send
+        tx.partialSign(kp);
+        const signature = await conn.sendRawTransaction(tx.serialize(), {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+        });
+
+        // Wait for confirmation (HTTP polling, no WS)
+        await conn.confirmTransaction(signature, "confirmed");
+
+        const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
+
+        // amountOut in human units
+        const amountOut = quote.out / 1_000_000;
+
+        setResult({
+          signature,
+          solscanUrl,
+          marketPda: marketPda.toBase58(),
+          direction,
+          amountIn: amountInHuman,
+          amountOut,
+          avgPrice: quote.avgPrice,
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // Extract pm-AMM error code if present
+        const codeMatch = msg.match(/SlippageExceeded|AccountNotInitialized|InsufficientFunds|0x[0-9a-f]+/i);
+        setError({
+          message: msg,
+          code: codeMatch ? codeMatch[0] : undefined,
+        });
+      } finally {
+        setPending(false);
+      }
+    },
+    [],
+  );
+
+  return { execute, pending, error, result, clearResult: () => setResult(null) };
+}

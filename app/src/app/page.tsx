@@ -9,24 +9,31 @@
 // (⚡ NEW, $ liq., comments, clock + expiry, bookmark). "Why Trust" 3 cards.
 // Price panel (stats + chart) is LIVE since 2026-12-01 ~13:05 WIB: Coinbase
 // SOL-USD 1m candles via ./live-price (keyless; Binance 451s from this
-// infra, Hermes needs a key that must never ship to the browser). Everything
-// else is still static DEMO — odds/volume/countdown wire to the keeper feed
-// on Day 3. Demo data is labeled DEMO on the page.
-//
+// infra, Hermes needs a key that must never ship to the browser).
+// Day 3 (2026-12-01): LIVE market feed from chain via useLiveMarket —
+// featured card shows REAL market PDA, strike, countdown, live odds from
+// AMM price (pm-amm-helpers.ts quoteSwap/minOutput), volume from LP shares.
+// Settled markets show REAL outcome + resolve price. Demo windows elsewhere
+// stay DEMO-labeled until they are also fed from the chain.
+// On-chain BUY via burner wallet (useSwap hook) + /api/rpc proxy for reads.
+// Claim via useClaim hook (claimWinnings for user's winning shares).
 // 2026-12-01 ~13:35 WIB (Lyso, phone screenshot): logo is now a ⚡ bolt badge +
 // "FlashMarkets" — NO parentheses (the Probly-style "(FlashMarkets)" is gone).
 // Light/dark mode toggle in the header (persisted, ?theme=light|dark override).
 // EVERY button works: search filters the grid, categories filter/scroll,
 // filter pills sort, Yes/No + amount chips drive the trade panel math,
 // bookmark saves to the watchlist, hamburger opens a menu, Quick Buy +
-// Get Started + Trade open the burner-wallet panel. The on-chain BUY itself
-// is Day 3 (pm-AMM SDK + RPC proxy) — the wallet panel creates/funds the
-// burner now so Trade has something to spend.
+// Get Started + Trade open the burner-wallet panel.
 "use client";
 
+import React from "react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { PublicKey } from "@solana/web3.js";
 import LivePricePanel from "./live-price";
 import WalletPanel from "./wallet-panel";
+import { useLiveMarket, useMarketOdds, type LiveMarket } from "./hooks/useLiveMarket";
+import { useSwap } from "./hooks/useSwap";
+import { useClaim } from "./hooks/useClaim";
 import { DARK, LIGHT, PURPLE, type Theme } from "./theme";
 
 // --- Demo windows (grid) ----------------------------------------------------
@@ -169,6 +176,171 @@ function MarketCard({
   );
 }
 
+// --- Live market card (uses real chain data) ---
+const LiveMarketCard = React.forwardRef<HTMLDivElement, {
+  market: LiveMarket | null;
+  yesPrice: number;
+  side: "yes" | "no";
+  onPickSide: (side: "yes" | "no") => void;
+  t: Theme;
+}>(
+  ({ market, yesPrice, side, onPickSide, t }, ref) => {
+    const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
+    const chip: CSSProperties = { display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 };
+    const outcomePill: CSSProperties = { flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 18px", borderRadius: 999, fontSize: 15, fontWeight: 700, cursor: "pointer", border: "1px solid transparent" };
+  
+  if (!market) {
+    return (
+      <section style={card} className="fm-card">
+        <div style={{ textAlign: "center", padding: 40, color: t.muted }}>
+          <span style={{ ...chip, background: "rgba(229,72,77,0.16)", color: t.redText }}>WAITING</span>
+          <h2 style={{ fontSize: 21, margin: "10px 0 0", lineHeight: 1.3 }}>No live market right now</h2>
+          <p style={{ marginTop: 8 }}>The keeper creates a new 5-min market every 5 minutes. Check back shortly.</p>
+        </div>
+      </section>
+    );
+  }
+
+  const price = side === "yes" ? yesPrice : 1 - yesPrice;
+  const yesPct = Math.round(yesPrice * 100);
+  const noPct = 100 - yesPct;
+  const countdown = market.countdownSecs;
+  const mins = Math.floor(countdown / 60);
+  const secs = countdown % 60;
+  const countdownStr = market.expired ? "EXPIRED" : `${mins}:${secs.toString().padStart(2, "0")}`;
+  const statusChip = market.resolved ? "RESOLVED" : market.expired ? "EXPIRED" : "LIVE";
+  const statusColor = market.resolved ? (market.winningSide === 1 ? t.greenText : t.redText) : market.expired ? t.muted : t.redText;
+  const statusBg = market.resolved ? (market.winningSide === 1 ? t.greenTint : t.redTint) : market.expired ? "rgba(100,100,100,0.16)" : "rgba(229,72,77,0.16)";
+
+  // Volume estimate from totalLpShares (rough: totalLpShares ≈ mUSDC liquidity)
+  const volumeUsd = market.totalLpShares > 0 ? `$${Math.round(market.totalLpShares / 1_000_000).toLocaleString()}` : "$0";
+
+  return (
+    <section ref={ref} style={card} className="fm-card">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+        <div>
+          <span style={{ ...chip, background: statusBg, color: statusChip === "LIVE" ? t.redText : statusChip === "RESOLVED" ? (market.winningSide === 1 ? t.greenText : t.redText) : t.muted }}>{statusChip}</span>{" "}
+          <span style={{ ...chip, background: "rgba(138,82,255,0.16)", color: t.purpleLight }}>⚡ NEW</span>{" "}
+          <span style={{ ...chip, background: "rgba(245,179,1,0.14)", color: t.gold }}>ON-CHAIN</span>
+          <h2 style={{ fontSize: 21, margin: "10px 0 0", lineHeight: 1.3 }}>
+            Will SOL be above ${market.strike.toFixed(2)} in 5 minutes?
+          </h2>
+          <p style={{ fontSize: 12, color: t.muted, marginTop: 4 }}>
+            Market PDA: <code style={{ fontSize: 11, background: t.inputBg, padding: "2px 6px", borderRadius: 4 }}>{market.marketPda.toBase58().slice(0, 8)}…{market.marketPda.toBase58().slice(-6)}</code>
+          </p>
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <div style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: "tabular-nums", color: market.expired ? t.muted : t.text }}>{countdownStr}</div>
+          <div style={{ fontSize: 12, color: t.muted }}>{market.expired ? "window ended" : "left in this window"}</div>
+        </div>
+      </div>
+
+      <LivePricePanel strike={market.strike} light={t === LIGHT} />
+
+      <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
+        <button
+          onClick={() => onPickSide("yes")}
+          disabled={market.resolved || market.expired}
+          style={{
+            ...outcomePill,
+            background: side === "yes" ? t.greenTint : t.greenTint,
+            borderColor: side === "yes" ? t.greenText : t.greenBorder,
+            color: t.greenText,
+            opacity: market.resolved || market.expired ? 0.5 : 1,
+          }}
+        >
+          <span>↗ Buy Yes — {Math.round(yesPrice * 100)}¢</span>
+          <span style={{ background: t.badgeBg, borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>{yesPct}%</span>
+        </button>
+        <button
+          onClick={() => onPickSide("no")}
+          disabled={market.resolved || market.expired}
+          style={{
+            ...outcomePill,
+            background: side === "no" ? t.redTint : t.redTint,
+            borderColor: side === "no" ? t.redText : t.redBorder,
+            color: t.redText,
+            opacity: market.resolved || market.expired ? 0.5 : 1,
+          }}
+        >
+          <span>↘ Buy No — {Math.round((1 - yesPrice) * 100)}¢</span>
+          <span style={{ background: t.badgeBg, borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>{noPct}%</span>
+        </button>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 12, fontSize: 13, fontWeight: 700 }}>
+        <span style={{ color: t.greenText }}>{yesPct}%</span>
+        <span style={{ color: t.redText }}>{noPct}%</span>
+      </div>
+      <SplitBar yesPct={yesPct} />
+      <p style={{ margin: "12px 0 0", fontSize: 13, color: t.muted }}>
+        Payout 1 mUSDC per winning share · Tie goes to YES · Resolved by
+        the keeper from the Pyth SOL price (EMA) · Liq: {volumeUsd}
+      </p>
+      {market.resolved && (
+        <div style={{ marginTop: 12, padding: 12, background: market.winningSide === 1 ? t.greenTint : t.redTint, borderRadius: 10, fontSize: 13 }}>
+          <b>Resolved: </b>
+          {market.winningSide === 1 ? "YES won" : "NO won"}
+          {market.resolvePrice && ` @ $${market.resolvePrice.toFixed(4)}`}
+          {market.resolveEma && ` (Pyth EMA)`}
+          {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}
+        </div>
+      )}
+    </section>
+  );
+});
+
+// --- Settled market card (real chain data) ---
+function SettledMarketCard({
+  market,
+  t,
+  onClaim,
+  claimPending,
+}: {
+  market: LiveMarket;
+  t: Theme;
+  onClaim: (marketPda: PublicKey) => void;
+  claimPending: boolean;
+}) {
+  const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
+  const won = market.winningSide === 1;
+  return (
+    <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }} className="fm-settled">
+      <div style={{ ...{ display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 }, background: won ? t.greenTint : t.redTint, color: won ? t.greenText : t.redText, flexShrink: 0 }}>
+        {won ? "YES WON" : "NO WON"}
+      </div>
+      <div style={{ flex: 1, minWidth: 200 }}>
+        <div style={{ fontSize: 15, fontWeight: 600 }}>{market.name}</div>
+        <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
+          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: ${Math.round(market.totalLpShares / 1_000_000).toLocaleString()}
+          {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}
+        </div>
+      </div>
+      <div style={{ textAlign: "right" }} className="fm-settled-pay">
+        <div style={{ fontSize: 14, fontWeight: 700, color: won ? t.greenText : t.redText }}>1 mUSDC / winning share</div>
+        <div style={{ fontSize: 12, color: t.muted }}>via claimWinnings</div>
+        <button
+          onClick={() => onClaim(market.marketPda)}
+          disabled={claimPending}
+          style={{
+            marginTop: 8,
+            padding: "8px 16px",
+            borderRadius: 999,
+            border: "none",
+            background: PURPLE,
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: 700,
+            cursor: claimPending ? "not-allowed" : "pointer",
+            opacity: claimPending ? 0.7 : 1,
+          }}
+        >
+          {claimPending ? "Claiming…" : "Claim"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [light, setLight] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -211,8 +383,13 @@ export default function Home() {
   const lbRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
 
-  const price = side === "yes" ? 0.46 : 0.54;
-  const shares = amount > 0 ? amount / price : 0;
+  const { market: liveMarket, settled, loading: marketLoading, error: marketError } = useLiveMarket();
+  const { yesPrice, loading: oddsLoading } = useMarketOdds(liveMarket);
+  const { execute: executeSwap, pending: swapPending, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
+  const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult } = useClaim();
+
+  const price = side === "yes" ? yesPrice : 1 - yesPrice;
+  const shares = amount > 0 && price > 0 ? amount / price : 0;
   const toWin = shares * 1;
 
   const scrollToTrade = () => tradeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -222,6 +399,17 @@ export default function Home() {
   };
   const toggleSave = (id: string) =>
     setSaved((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  // Handle trade execution
+  const handleTrade = async () => {
+    if (!liveMarket) return;
+    await executeSwap(liveMarket.market, liveMarket.marketPda, side, amount);
+  };
+
+  // Handle claim execution
+  const handleClaim = async (marketPda: PublicKey) => {
+    await executeClaim(marketPda);
+  };
 
   const onCat = (name: string) => {
     setCat(name);
@@ -339,49 +527,20 @@ export default function Home() {
 
         {/* ---- Featured live market + trade panel ---- */}
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: 16, marginTop: 20, alignItems: "start" }} className="fm-live-grid">
-          <section style={card} className="fm-card" ref={liveRef}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-              <div>
-                <span style={{ ...chip, background: "rgba(229,72,77,0.16)", color: t.redText }}>● LIVE</span>{" "}
-                <span style={{ ...chip, background: "rgba(138,82,255,0.16)", color: t.purpleLight }}>⚡ NEW</span>{" "}
-                <span style={{ ...chip, background: "rgba(245,179,1,0.14)", color: t.gold }}>DEMO DATA</span>
-                <h2 style={{ fontSize: 21, margin: "10px 0 0", lineHeight: 1.3 }}>
-                  Will SOL be above $73.42 in 5 minutes?
-                </h2>
-              </div>
-              <div style={{ textAlign: "right", flexShrink: 0 }}>
-                <div style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>04:32</div>
-                <div style={{ fontSize: 12, color: t.muted }}>left in this window</div>
-              </div>
-            </div>
-
-            <LivePricePanel strike={73.42} light={light} />
-
-            <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
-              <button onClick={() => pickSide("yes")} style={{ ...outcomePill, background: t.greenTint, borderColor: side === "yes" ? t.greenText : t.greenBorder, color: t.greenText, padding: "14px 18px", fontSize: 15 }}>
-                <span>↗ Buy Yes — 46¢</span>
-                <span style={{ background: t.badgeBg, borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>46%</span>
-              </button>
-              <button onClick={() => pickSide("no")} style={{ ...outcomePill, background: t.redTint, borderColor: side === "no" ? t.redText : t.redBorder, color: t.redText, padding: "14px 18px", fontSize: 15 }}>
-                <span>↘ Buy No — 54¢</span>
-                <span style={{ background: t.badgeBg, borderRadius: 999, padding: "2px 8px", fontSize: 12 }}>54%</span>
-              </button>
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 12, fontSize: 13, fontWeight: 700 }}>
-              <span style={{ color: t.greenText }}>46%</span>
-              <span style={{ color: t.redText }}>54%</span>
-            </div>
-            <SplitBar yesPct={46} />
-            <p style={{ margin: "12px 0 0", fontSize: 13, color: t.muted }}>
-              Payout 1 mUSDC per winning share · Tie goes to YES · Resolved by
-              the keeper from the Pyth SOL price (EMA)
-            </p>
-          </section>
+          <LiveMarketCard
+            market={liveMarket}
+            yesPrice={yesPrice}
+            side={side}
+            onPickSide={pickSide}
+            t={t}
+          />
 
           {/* ---- Trade panel ---- */}
           <aside style={card} className="fm-card" ref={tradeRef}>
             <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 800 }}>Trade</h3>
-            <p style={{ margin: "0 0 14px", fontSize: 13, color: t.muted }}>SOL Up or Down · 5 min · demo</p>
+            <p style={{ margin: "0 0 14px", fontSize: 13, color: t.muted }}>
+              {liveMarket ? `SOL Up or Down · 5 min · ${liveMarket.marketPda.toBase58().slice(0, 8)}…` : "SOL Up or Down · 5 min · no live market"}
+            </p>
             <div style={{ display: "flex", background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: 4 }}>
               <button onClick={() => setSide("yes")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "yes" ? t.greenTint : "transparent", color: side === "yes" ? t.greenText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>↗ Buy Yes</button>
               <button onClick={() => setSide("no")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "no" ? t.redTint : "transparent", color: side === "no" ? t.redText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>↘ Buy No</button>
@@ -414,9 +573,38 @@ export default function Home() {
                 <span style={{ color: t.muted }}>To win 💰</span><b style={{ color: t.greenText }}>${toWin.toFixed(2)}</b>
               </div>
             </div>
-            <button onClick={() => setWalletOpen(true)} style={{ width: "100%", marginTop: 14, padding: "13px 0", borderRadius: 999, border: "none", background: PURPLE, color: "#fff", fontSize: 15, fontWeight: 800, cursor: "pointer" }}>
-              Trade
+            <button
+              onClick={handleTrade}
+              disabled={swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired}
+              style={{
+                width: "100%",
+                marginTop: 14,
+                padding: "13px 0",
+                borderRadius: 999,
+                border: "none",
+                background: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired ? t.muted : PURPLE,
+                color: "#fff",
+                fontSize: 15,
+                fontWeight: 800,
+                cursor: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired ? "not-allowed" : "pointer",
+                opacity: swapPending ? 0.7 : 1,
+              }}
+            >
+              {swapPending ? "Swapping…" : liveMarket?.resolved ? "Resolved" : liveMarket?.expired ? "Expired" : "Trade"}
             </button>
+            {swapError && (
+              <p style={{ marginTop: 10, fontSize: 12, color: t.redText }}>
+                Error: {swapError.message} {swapError.code && `(${swapError.code})`}
+              </p>
+            )}
+            {swapResult && (
+              <div style={{ marginTop: 10, padding: 10, background: t.greenTint, borderRadius: 8, fontSize: 12 }}>
+                <div><b>✅ Swap confirmed!</b></div>
+                <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
+                <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.avgPrice.toFixed(4)} avg</div>
+                <button onClick={clearSwapResult} style={{ marginTop: 8, background: "transparent", border: "none", color: t.purpleLight, fontSize: 12, cursor: "pointer" }}>Dismiss</button>
+              </div>
+            )}
             <p style={{ fontSize: 12, color: t.muted, margin: "10px 0 0", textAlign: "center" }}>
               Connect a burner wallet to trade — one tap, no signup.
             </p>
@@ -449,23 +637,29 @@ export default function Home() {
           )}
         </div>
 
-        {/* ---- Just settled ---- */}
+        {/* ---- Just settled (real chain data) ---- */}
         <div style={sectionHead}>
           <h2 style={sectionTitle}>Just settled</h2>
         </div>
-        <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, marginTop: 12 }} className="fm-settled">
-          <div style={{ ...chip, background: t.greenTint, color: t.greenText, flexShrink: 0 }}>YES WON</div>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>Will SOL be above $73.42 in 5 minutes?</div>
-            <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
-              Resolved $73.51 vs strike $73.42 · Pyth EMA · demo window
+        {settled.length > 0 ? (
+          settled.map((m) => (
+            <SettledMarketCard
+              key={m.marketPda.toBase58()}
+              market={m}
+              t={t}
+              onClaim={handleClaim}
+              claimPending={claimPending}
+            />
+          ))
+        ) : (
+          <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, marginTop: 12 }} className="fm-settled">
+            <div style={{ ...chip, background: "rgba(100,100,100,0.16)", color: t.muted, flexShrink: 0 }}>NO DATA</div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 15, fontWeight: 600 }}>No settled markets found</div>
+              <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>The keeper creates and resolves markets every 5 minutes.</div>
             </div>
           </div>
-          <div style={{ textAlign: "right" }} className="fm-settled-pay">
-            <div style={{ fontSize: 14, fontWeight: 700, color: t.greenText }}>1 mUSDC / share</div>
-            <div style={{ fontSize: 12, color: t.muted }}>claimed via keeper</div>
-          </div>
-        </div>
+        )}
 
         {/* ---- Why Trust FlashMarkets (Probly 3-card layout, our copy) ---- */}
         <div style={sectionHead} id="why-trust">
@@ -528,7 +722,7 @@ export default function Home() {
             <div style={{ fontSize: 13, color: t.muted, lineHeight: 2 }}>
               <b style={{ color: t.text }}>Resources</b><br />
               <button onClick={() => document.getElementById("why-trust")?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>How it works</button><br />
-              <button onClick={() => document.getElementById("why-trust")?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Keeper &amp; Pyth</button><br />
+              <button onClick={() => document.getElementById("why-trust")?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Keeper & Pyth</button><br />
               <a href="https://github.com/agungvg/flashmarkets" target="_blank" rel="noreferrer" style={{ color: t.muted, textDecoration: "none" }}>GitHub</a>
             </div>
           </div>
