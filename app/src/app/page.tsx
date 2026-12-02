@@ -324,6 +324,17 @@ function SettledMarketCard({
 }) {
   const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
   const won = market.winningSide === 1;
+  // A live (unresolved) market shown at the top of the history list ticks
+  // its own countdown; settled rows are static.
+  const isLive = !market.resolved && !market.expired;
+  const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    if (!isLive) return;
+    const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(id);
+  }, [isLive]);
+  const liveLeft = Math.max(market.endTs - nowSecs, 0);
+  const liveLeftStr = `${Math.floor(liveLeft / 60)}:${(liveLeft % 60).toString().padStart(2, "0")}`;
   // The vault is drained when the keeper claims, so a settled market's
   // vault balance is $0.00 — true, but it reads as a bug. Say "claimed".
   const settledLiq =
@@ -336,17 +347,34 @@ function SettledMarketCard({
   const displayName = market.name.replace(/ @\d+$/, "");
   return (
     <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }} className="fm-settled">
-      <div style={{ ...{ display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 }, background: won ? t.greenTint : t.redTint, color: won ? t.greenText : t.redText, flexShrink: 0 }}>
-        {won ? "YES WON" : "NO WON"}
-      </div>
+      {isLive ? (
+        <div style={{ ...{ display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 }, background: "rgba(229,72,77,0.16)", color: t.redText, flexShrink: 0 }}>
+          LIVE
+        </div>
+      ) : (
+        <div style={{ ...{ display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 }, background: won ? t.greenTint : t.redTint, color: won ? t.greenText : t.redText, flexShrink: 0 }}>
+          {won ? "YES WON" : "NO WON"}
+        </div>
+      )}
       <div style={{ flex: 1, minWidth: 200 }}>
         <div style={{ fontSize: 15, fontWeight: 600 }}>{displayName}</div>
         <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
-          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: {settledLiq}
-          {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}
+          {isLive ? (
+            <>Strike ${market.strike.toFixed(2)} · Settling in {liveLeftStr} · Liq: {settledLiq}</>
+          ) : (
+            <>Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: {settledLiq}
+              {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}</>
+          )}
         </div>
       </div>
       <div style={{ textAlign: "right" }} className="fm-settled-pay">
+        {isLive ? (
+          <>
+            <div style={{ fontSize: 14, fontWeight: 700, color: t.redText }}>Open now</div>
+            <div style={{ fontSize: 12, color: t.muted }}>Settling in {liveLeftStr}</div>
+          </>
+        ) : (
+          <>
         <div style={{ fontSize: 14, fontWeight: 700, color: won ? t.greenText : t.redText }}>1 mUSDC / winning share</div>
         <div style={{ fontSize: 12, color: t.muted }}>via claimWinnings</div>
         {winningBalance !== 0 && (
@@ -379,6 +407,8 @@ function SettledMarketCard({
             <div><b>✅ Claimed {claimResult.amountUsdc.toFixed(2)} mUSDC!</b></div>
             <div>Tx: <a href={claimResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{claimResult.signature.slice(0, 12)}…{claimResult.signature.slice(-8)}</a></div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
@@ -413,6 +443,8 @@ export default function Home() {
   // shown only on that card (error/result used to be destructured and
   // never rendered anywhere, so a failed claim looked like nothing happened).
   const [lastClaimPda, setLastClaimPda] = useState<string | null>(null);
+  // History pagination: 5 settled markets per page, "Load more" grows it.
+  const [settledLimit, setSettledLimit] = useState(5);
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [amount, setAmount] = useState(25);
   const [query, setQuery] = useState("");
@@ -445,7 +477,13 @@ export default function Home() {
   const lbRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
 
-  const { market: liveMarket, settled, loading: marketLoading, error: marketError } = useLiveMarket();
+  const { market: liveMarket, settled, settledTotal, loading: marketLoading, error: marketError } = useLiveMarket(undefined, settledLimit);
+  // The open market leads the history list with a LIVE status, so its
+  // status is visible immediately instead of only after it settles (~5 min).
+  const historyList =
+    liveMarket && !liveMarket.resolved && !liveMarket.expired
+      ? [liveMarket, ...settled]
+      : settled;
   const { yesPrice, loading: oddsLoading } = useMarketOdds(liveMarket);
   const { execute: executeSwap, pending: swapPending, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
   const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult, winningBalance, claimAll: executeClaimAll, claimAllPending, claimAllProgress, claimAllResult } = useClaim();
@@ -787,8 +825,9 @@ export default function Home() {
             {claimAllResult.failed.length > 0 && ` ${claimAllResult.failed.length} failed: ${claimAllResult.failed[0].message}`}
           </p>
         )}
-        {settled.length > 0 ? (
-          settled.map((m) => (
+        {historyList.length > 0 ? (
+          <>
+          {historyList.map((m) => (
             <SettledMarketCard
               key={m.marketPda.toBase58()}
               market={m}
@@ -798,9 +837,27 @@ export default function Home() {
               claimError={claimError}
               claimResult={claimResult}
               showClaimStatus={lastClaimPda === m.marketPda.toBase58()}
-              winningBalance={claimable[m.marketPda.toBase58()] ?? null}
+              winningBalance={m.resolved ? (claimable[m.marketPda.toBase58()] ?? null) : 0}
             />
-          ))
+          ))}
+          {settledTotal > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 13, color: t.muted }}>
+              <span>Showing {settled.length} of {settledTotal} settled markets</span>
+              <span style={{ display: "flex", gap: 8 }}>
+                {settledLimit > 5 && (
+                  <button onClick={() => setSettledLimit(5)} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 14px", fontSize: 13, fontWeight: 700, color: t.text, cursor: "pointer" }}>
+                    Show less
+                  </button>
+                )}
+                {settled.length < settledTotal && (
+                  <button onClick={() => setSettledLimit((l) => l + 5)} style={{ background: PURPLE, border: "none", borderRadius: 999, padding: "6px 14px", fontSize: 13, fontWeight: 700, color: "#fff", cursor: "pointer" }}>
+                    Load more
+                  </button>
+                )}
+              </span>
+            </div>
+          )}
+          </>
         ) : (
           <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, marginTop: 12 }} className="fm-settled">
             <div style={{ ...chip, background: "rgba(100,100,100,0.16)", color: t.muted, flexShrink: 0 }}>NO DATA</div>

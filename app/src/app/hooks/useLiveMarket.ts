@@ -298,15 +298,16 @@ async function fetchActiveMarketFromChain(
 
 /**
  * Fetch settled (resolved but unclaimed or just historical) markets.
- * Returns up to `limit` resolved markets sorted by endTs descending.
+ * Returns up to `limit` resolved markets sorted by endTs descending,
+ * plus the total count of resolved keeper markets (for pagination).
  * Fetches resolution data from Pyth Hermes for each market.
  */
 async function fetchSettledMarkets(
   accounts: ProgramMarketAccount[],
   conn: Connection,
   limit = 5,
-): Promise<LiveMarket[]> {
-  if (!accounts || accounts.length === 0) return [];
+): Promise<{ markets: LiveMarket[]; total: number }> {
+  if (!accounts || accounts.length === 0) return { markets: [], total: 0 };
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
@@ -321,7 +322,7 @@ async function fetchSettledMarkets(
   }
   picked.sort((a, b) => b.endTs - a.endTs);
   const chosen = picked.slice(0, limit);
-  if (chosen.length === 0) return [];
+  if (chosen.length === 0) return { markets: [], total: picked.length };
 
   const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
 
@@ -387,14 +388,18 @@ async function fetchSettledMarkets(
     )
   ).filter((r): r is LiveMarket => r !== null);
 
-  return results
-    .sort((a, b) => b.endTs - a.endTs)
-    .slice(0, limit);
+  return {
+    markets: results
+      .sort((a, b) => b.endTs - a.endTs)
+      .slice(0, limit),
+    total: picked.length,
+  };
 }
 
-export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
+export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
   const [market, setMarket] = useState<LiveMarket | null>(null);
   const [settled, setSettled] = useState<LiveMarket[]>([]);
+  const [settledTotal, setSettledTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -415,14 +420,16 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
       // to hold the featured card back ~20s, so the first paint stayed on
       // WAITING long after a live market existed.
       const activeP = fetchActiveMarketFromChain(accounts, conn);
-      const settledP = fetchSettledMarkets(accounts, conn, 5);
+      const settledP = fetchSettledMarkets(accounts, conn, settledLimit);
       const result = await activeP;
       if (result) {
         setMarket(result.market);
       } else {
         setMarket(null);
       }
-      setSettled(await settledP);
+      const settledRes = await settledP;
+      setSettled(settledRes.markets);
+      setSettledTotal(settledRes.total);
       pollMs.current = POLL_BASE_MS; // reset backoff on success
     } catch (e) {
       const msg = e instanceof Error ? e.message : "fetch error";
@@ -432,7 +439,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
     } finally {
       setLoading(false);
     }
-  }, [rpcUrl]);
+  }, [rpcUrl, settledLimit]);
 
   const schedule = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -458,7 +465,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
     };
   }, [fetch_, schedule]);
 
-  return { market, settled, loading, error, refresh: fetch_ };
+  return { market, settled, settledTotal, loading, error, refresh: fetch_ };
 }
 
 /**
