@@ -166,3 +166,16 @@
 - **Re-verification (fresh browser, 06:53–06:55 WIB):** the feed now loads a market (the N+1 fix works), BUT it picked an ancient expired market (`4nMfm4NA…tejTiN`, strike $0.00, status EXPIRED, Trade disabled) — and showed WAITING again right after reload (poll takes ~10s, the check looked too fast).
 - **Root cause:** selection picked smallest `endTs` overall. With 2,513 markets on-chain, that grabs the oldest expired account instead of the keeper's current one.
 - **Fix (this commit):** prefer a LIVE market (smallest `endTs` among `endTs > now`); otherwise the most recently ended one (largest `endTs` among expired, not fully settled). Build re-verified clean. Re-verification pending after this deploy lands.
+
+## Day 4 — keeper crash + 3 more UI bugs (2026-12-02 ~07:00–07:10 WIB)
+- **Re-verification #2 (fresh browser, 06:58–07:01 WIB):** selection fix WORKS — a real live keeper market appeared (`Bu6DqNqd…BJ8yVL`, strike $72.47, LIVE/NEW/ON-CHAIN, countdown, 50¢/50% odds, chart strike line) and the card rolled to the next live market after it settled; "Just settled" recorded "YES WON — SOL > $72.47 @1796169251". BUT three bugs remained: (a) the next live market showed strike **$0.00**; (b) countdown **frozen at 1:31** for ~32s; (c) footer **Liq $140,737,488,355,328,000** (~$140 quadrillion) and settled rows "Resolved $?".
+- **Root causes:**
+  - **Keeper CRASHED ~00:00 UTC** (process gone, PID 25554 dead): one `createMarket` failed with `InvalidDuration` (0x177c) after 37 good markets, and `runReal` had no try/catch around `engine.tick()` — one bad tick killed the whole stream. Cause of the rejection: the SDK computes `endTs = Date.now()/1000 + durationSecs` from the VM clock; the program's true minimum is in (305, 315], so a 315s request has only a few seconds of margin — a VM-clock swing behind chain time (measured skew ±5s) pushes it under. With the keeper dead, the hook picked the next live market — a FOREIGN one (`EHY4JaAy…`, not in the keeper log) with an unparseable name → strike $0.00.
+  - **Frozen countdown:** `countdownSecs` is a fetch-time snapshot; the poll chain (15s interval + ~10s fetch) only refreshes it every ~25–30s.
+  - **Absurd Liq:** `totalLpShares / 1e6` — totalLpShares is in AMM-internal share units, not mUSDC.
+- **Fixes (this commit):**
+  - Keeper: try/catch around `engine.tick()` in `runReal` (a failed tick logs + retries next tick, never kills the stream); duration 315 → **330s** in `keeper/.env` + `config.cjs` default (15s margin absorbs clock swings; markets stay ~5 min). Keeper RESTARTED ~07:03 WIB (PID 79070): new market `Bai8YNo3kMnUYNMPnxC3FwwcVAvsFY6AeyzRVMAwsqvg` created (strike $72.5112, 330s, tx `2QPyP4G2…`) — 330s create works.
+  - Feed: selection now filters to the KEEPER's authority (`GHGvRiYq…XR1u`, decoded from account bytes @8) in both the active and settled selectors — foreign markets never feature again; when the keeper is down the card honestly shows WAITING.
+  - Countdown: `LiveMarketCard` now ticks locally every 1s from `endTs`.
+  - Liq: replaced with the vault token account's real mUSDC balance (`getTokenAccountBalance(m.vault)`) in the featured card + settled rows.
+- **Still open:** "Resolved $?" on settled rows — the Pyth Hermes read needs `PYTH_API_KEY` on Vercel (never set there); needs a Vercel env-var task. Re-verification of this deploy pending.

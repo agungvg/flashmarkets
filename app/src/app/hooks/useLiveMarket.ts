@@ -26,6 +26,14 @@ const POLL_MAX_MS = 60_000;
 // so we only get Market accounts, not all program accounts.
 const MARKET_DATA_SIZE = 443;
 
+// The keeper wallet that creates FlashMarkets' own stream (public; see
+// keeper/devnet-wallet.json). The featured card + settled list show ONLY the
+// keeper's markets: the program holds 2,513 accounts from many creators, and
+// a foreign market can have an unparseable name (strike $0.00) or a long
+// duration — showing it as "our" market is wrong. When the keeper is down,
+// the card honestly shows WAITING instead of a broken foreign market.
+const KEEPER_AUTHORITY = "GHGvRiYq5KvD3kQRPFEv56z6MgUQXJ98jUcGRsNjXR1u";
+
 // Pyth SOL/USD feed ID
 const PYTH_FEED_ID = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
 const HERMES_URL = "https://hermes.pyth.network";
@@ -48,6 +56,10 @@ export interface LiveMarket {
   lEff: number;
   // Volume estimate from totalLpShares (not exact but directional)
   totalLpShares: number;
+  // Real pool liquidity: the vault token account's mUSDC balance (uiAmount).
+  // totalLpShares is in the AMM's internal share units — dividing it by 1e6
+  // gave absurd figures ($140 quadrillion). The vault balance is the truth.
+  vaultBalanceUsdc?: number;
   // Resolution data (for settled markets)
   resolvePrice?: number;
   resolveEma?: number;
@@ -84,7 +96,8 @@ function computeYesPrice(reserveYes: number, reserveNo: number, lEff: number): n
  * Offsets are absolute byte positions in the 443-byte market account
  * (verified live 2026-12-02 against two on-chain markets: a live one and a
  * resolved-NO one — endTs/startTs/resolved/winningSide all matched):
- *   startTs i64 @176, endTs i64 @184, resolved bool @312, winningSide u8 @313.
+ *   startTs i64 @176, endTs i64 @184, resolved bool @312, winningSide u8 @313,
+ *   authority Pubkey @8 (32 bytes, after the 8-byte discriminator).
  *
  * WHY THIS EXISTS: the program now holds 2,513 market accounts. The old code
  * called client.fetchMarket() once PER account (2,513 sequential RPC
@@ -95,7 +108,13 @@ function computeYesPrice(reserveYes: number, reserveNo: number, lEff: number): n
  */
 function decodeMarketBasics(
   data: Buffer | Uint8Array,
-): { startTs: number; endTs: number; resolved: boolean; winningSide: number } | null {
+): {
+  startTs: number;
+  endTs: number;
+  resolved: boolean;
+  winningSide: number;
+  authority: string;
+} | null {
   try {
     if (!data || data.length < 314) return null;
     const view = new DataView(
@@ -103,14 +122,29 @@ function decodeMarketBasics(
       (data as Uint8Array).byteOffset,
       (data as Uint8Array).byteLength,
     );
+    const authority = new PublicKey((data as Uint8Array).subarray(8, 40)).toBase58();
     return {
       startTs: Number(view.getBigInt64(176, true)),
       endTs: Number(view.getBigInt64(184, true)),
       resolved: view.getUint8(312) !== 0,
       winningSide: view.getUint8(313),
+      authority,
     };
   } catch {
     return null;
+  }
+}
+
+/** Real pool liquidity: the vault token account's mUSDC balance. */
+async function fetchVaultBalance(
+  conn: Connection,
+  vault: PublicKey,
+): Promise<number | undefined> {
+  try {
+    const bal = await conn.getTokenAccountBalance(vault);
+    return bal.value.uiAmount ?? undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -179,6 +213,8 @@ async function fetchActiveMarketFromChain(
   for (const { pubkey, account } of accounts) {
     const basics = decodeMarketBasics(account.data);
     if (!basics) continue;
+    // Only the keeper's own markets — foreign ones can show strike $0.00.
+    if (basics.authority !== KEEPER_AUTHORITY) continue;
     const isExpired = nowSecs >= basics.endTs;
     // Skip fully settled (claimed) markets
     if (isExpired && basics.resolved && basics.winningSide !== 0) continue;
@@ -246,6 +282,8 @@ async function fetchActiveMarketFromChain(
     reserveNo,
     lEff,
     totalLpShares: Number(m.totalLpShares),
+    // Real pool liquidity from the vault's mUSDC balance.
+    vaultBalanceUsdc: await fetchVaultBalance(conn, m.vault),
     // Resolution data fetched from Pyth Hermes
     resolvePrice,
     resolveEma,
@@ -273,6 +311,8 @@ async function fetchSettledMarkets(
   for (const { pubkey, account } of accounts) {
     const basics = decodeMarketBasics(account.data);
     if (!basics || !basics.resolved) continue;
+    // Only the keeper's own markets.
+    if (basics.authority !== KEEPER_AUTHORITY) continue;
     picked.push({ pubkey, endTs: basics.endTs });
   }
   picked.sort((a, b) => b.endTs - a.endTs);
@@ -330,6 +370,8 @@ async function fetchSettledMarkets(
       reserveNo,
       lEff,
       totalLpShares: Number(m.totalLpShares),
+      // Real pool liquidity from the vault's mUSDC balance.
+      vaultBalanceUsdc: await fetchVaultBalance(conn, m.vault),
       // Resolution data fetched from Pyth Hermes
       resolvePrice,
       resolveEma,

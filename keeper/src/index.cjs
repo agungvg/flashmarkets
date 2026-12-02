@@ -120,8 +120,18 @@ async function runReal() {
   const tickEveryMs = 30 * 1000; // poll every 30s
   while (!shuttingDown) {
     const nowSecs = Math.floor(Date.now() / 1000);
-    await deps.maybeFaucet(nowSecs);
-    await engine.tick();
+    try {
+      await deps.maybeFaucet(nowSecs);
+      await engine.tick();
+    } catch (e) {
+      // A failed tick (e.g. one create rejected with InvalidDuration when
+      // the VM clock swings behind chain time) must NEVER kill the stream:
+      // log it and retry on the next tick. The stream died this way on
+      // 2026-12-02 ~00:00 UTC after 37 good markets (one 0x177c).
+      console.error(
+        `[keeper ${new Date().toISOString()}] tick failed (will retry): ${e.message}`,
+      );
+    }
     if (!shuttingDown) await deps.sleep(tickEveryMs);
   }
 }

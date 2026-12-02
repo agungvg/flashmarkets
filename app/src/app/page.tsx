@@ -188,6 +188,14 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
     const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
     const chip: CSSProperties = { display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 };
     const outcomePill: CSSProperties = { flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 18px", borderRadius: 999, fontSize: 15, fontWeight: 700, cursor: "pointer", border: "1px solid transparent" };
+    // Tick the countdown locally every second: the feed poll only refreshes
+    // every ~15s (+fetch time), so the hook's countdownSecs snapshot stays
+    // frozen for ~30s between polls. endTs is stable; now ticks here.
+    const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+    useEffect(() => {
+      const id = setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 1000);
+      return () => clearInterval(id);
+    }, []);
   
   if (!market) {
     return (
@@ -204,7 +212,7 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
   const price = side === "yes" ? yesPrice : 1 - yesPrice;
   const yesPct = Math.round(yesPrice * 100);
   const noPct = 100 - yesPct;
-  const countdown = market.countdownSecs;
+  const countdown = Math.max(market.endTs - nowSecs, 0);
   const mins = Math.floor(countdown / 60);
   const secs = countdown % 60;
   const countdownStr = market.expired ? "EXPIRED" : `${mins}:${secs.toString().padStart(2, "0")}`;
@@ -212,8 +220,9 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
   const statusColor = market.resolved ? (market.winningSide === 1 ? t.greenText : t.redText) : market.expired ? t.muted : t.redText;
   const statusBg = market.resolved ? (market.winningSide === 1 ? t.greenTint : t.redTint) : market.expired ? "rgba(100,100,100,0.16)" : "rgba(229,72,77,0.16)";
 
-  // Volume estimate from totalLpShares (rough: totalLpShares ≈ mUSDC liquidity)
-  const volumeUsd = market.totalLpShares > 0 ? `$${Math.round(market.totalLpShares / 1_000_000).toLocaleString()}` : "$0";
+  // Real pool liquidity = the vault's mUSDC balance (see useLiveMarket).
+  // totalLpShares is in AMM-internal share units; /1e6 gave $140 quadrillion.
+  const volumeUsd = market.vaultBalanceUsdc != null ? `$${market.vaultBalanceUsdc.toFixed(2)}` : "—";
 
   return (
     <section ref={ref} style={card} className="fm-card">
@@ -311,7 +320,7 @@ function SettledMarketCard({
       <div style={{ flex: 1, minWidth: 200 }}>
         <div style={{ fontSize: 15, fontWeight: 600 }}>{market.name}</div>
         <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
-          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: ${Math.round(market.totalLpShares / 1_000_000).toLocaleString()}
+          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: ${market.vaultBalanceUsdc != null ? `$${market.vaultBalanceUsdc.toFixed(2)}` : "—"}
           {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}
         </div>
       </div>

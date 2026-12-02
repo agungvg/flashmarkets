@@ -12,7 +12,7 @@ const USDC_MINT = new PublicKey(
 function loadConfig(env = process.env) {
   // Brief: duration exactly 300s (on-chain minimum). The old 600 default was
   // a footgun — a missing env key silently made 10-min markets.
-  const durationSecs = Number(env.MARKET_DURATION_SECS || 315);
+  const durationSecs = Number(env.MARKET_DURATION_SECS || 330);
   const seedUsdc = Number(env.SEED_USDC || 50);
   const initialPriceBps = Number(env.INITIAL_PRICE_BPS || 5000);
   if (!Number.isInteger(durationSecs) || durationSecs < 300) {
