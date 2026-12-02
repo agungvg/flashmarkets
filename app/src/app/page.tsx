@@ -35,6 +35,7 @@ import { useLiveMarket, useMarketOdds, type LiveMarket } from "./hooks/useLiveMa
 import { useSwap } from "./hooks/useSwap";
 import { useClaim } from "./hooks/useClaim";
 import { DARK, LIGHT, PURPLE, type Theme } from "./theme";
+import { quoteSwap } from "@/lib/pm-amm/pm-amm-helpers";
 
 // --- Demo windows (grid) ----------------------------------------------------
 type DemoWindow = {
@@ -407,8 +408,31 @@ export default function Home() {
   const { execute: executeSwap, pending: swapPending, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
   const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult } = useClaim();
 
+  // Preview from the SAME quote the execution uses (quoteSwap on the AMM
+  // curve, incl. price impact + 2% fee). The old marginal-price preview
+  // (amount / yesPrice) promised 200 shares @ 50c for a 100 mUSDC buy
+  // while the real execution gave 133.09 @ ~75c avg (proven 2026-12-02
+  // on the first real trade) — the preview must never over-promise again.
+  // Falls back to the marginal price if the quote throws (resolved/expired).
   const price = side === "yes" ? yesPrice : 1 - yesPrice;
-  const shares = amount > 0 && price > 0 ? amount / price : 0;
+  let shares = amount > 0 && price > 0 ? amount / price : 0;
+  let avgCost = price;
+  if (liveMarket && amount > 0) {
+    try {
+      const q = quoteSwap(
+        liveMarket.market,
+        side === "yes" ? "usdcToYes" : "usdcToNo",
+        Math.floor(amount * 1_000_000),
+      );
+      const quotedShares = q.out / 1_000_000;
+      if (quotedShares > 0) {
+        shares = quotedShares;
+        avgCost = amount / quotedShares;
+      }
+    } catch {
+      // market resolved/expired mid-render: keep marginal-price fallback
+    }
+  }
   const toWin = shares * 1;
 
   const scrollToTrade = () => tradeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -583,7 +607,7 @@ export default function Home() {
             </div>
             <div style={{ marginTop: 16, fontSize: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
-                <span style={{ color: t.muted }}>Avg. price</span><b>{Math.round(price * 100)}¢</b>
+                <span style={{ color: t.muted }}>Avg. price</span><b>{Math.round(avgCost * 100)}¢</b>
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
                 <span style={{ color: t.muted }}>Shares</span><b>≈ {shares.toFixed(1)}</b>
@@ -620,7 +644,7 @@ export default function Home() {
               <div style={{ marginTop: 10, padding: 10, background: t.greenTint, borderRadius: 8, fontSize: 12 }}>
                 <div><b>✅ Swap confirmed!</b></div>
                 <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
-                <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.avgPrice.toFixed(4)} avg</div>
+                <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
                 <button onClick={clearSwapResult} style={{ marginTop: 8, background: "transparent", border: "none", color: t.purpleLight, fontSize: 12, cursor: "pointer" }}>Dismiss</button>
               </div>
             )}
