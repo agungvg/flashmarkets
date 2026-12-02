@@ -530,6 +530,12 @@ export default function Home() {
     }
   }
   const toWin = shares * 1;
+  // What the trade is worth in each outcome: a winning share pays
+  // 1 mUSDC, so the payout is `shares` and the profit is shares − stake.
+  // The stake is lost in full if the other side wins (Lyso 2026-12-02:
+  // "ga tau dapat berapa kalau won or lose" — the panel only showed the
+  // payout, never the profit or the loss).
+  const profit = shares - amount;
 
   const scrollToTrade = () => tradeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   const pickSide = (s: "yes" | "no") => {
@@ -762,8 +768,14 @@ export default function Home() {
               <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
                 <span style={{ color: t.muted }}>Shares</span><b>≈ {shares.toFixed(1)}</b>
               </div>
+              <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
+                <span style={{ color: t.muted }}>Payout if you win 💰</span><b style={{ color: t.greenText }}>${toWin.toFixed(2)}</b>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
+                <span style={{ color: t.muted }}>Profit if {side === "yes" ? "YES" : "NO"} wins</span><b style={{ color: profit >= 0 ? t.greenText : t.redText }}>{profit >= 0 ? "+" : "−"}${Math.abs(profit).toFixed(2)}</b>
+              </div>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0" }}>
-                <span style={{ color: t.muted }}>To win 💰</span><b style={{ color: t.greenText }}>${toWin.toFixed(2)}</b>
+                <span style={{ color: t.muted }}>Lost if {side === "yes" ? "NO" : "YES"} wins</span><b style={{ color: t.redText }}>−${amount.toFixed(2)}</b>
               </div>
             </div>
             <button
@@ -797,6 +809,7 @@ export default function Home() {
                     <div><b>✅ Swap confirmed!</b></div>
                     <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
                     <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
+                    <div>If {swapResult.direction === "usdcToYes" ? "YES" : "NO"} wins: +${Math.max(0, swapResult.amountOut - swapResult.amountIn).toFixed(2)} profit · if {swapResult.direction === "usdcToYes" ? "NO" : "YES"} wins: −${swapResult.amountIn.toFixed(2)}</div>
                   </>
                 ) : (
                   <>
