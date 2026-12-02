@@ -2,10 +2,30 @@
  * useClaim — claim winnings for a resolved market from the browser's burner wallet.
  * The burner wallet holds YES/NO tokens from a trade; when the market resolves
  * YES, the holder's YES tokens are worth 1 mUSDC each via claimWinnings.
+ *
+ * Send path: the claim instruction is built with client.ix.claimWinnings,
+ * but the tx is assembled + signed + sent by hand (sendRawTransaction +
+ * HTTP-poll confirm) — the SAME path useSwap uses, which is proven on a
+ * real phone. The old code used client.send.claimWinnings, which goes
+ * through Anchor's sendAndConfirm, and the browser claim never landed
+ * (2026-12-02: Lyso's 133.09 YES shares stayed unclaimed with no error
+ * shown — while the exact same ix simulates clean on-chain:
+ * "Settled: 133090049 USDC paid"). Never route a browser write through
+ * client.send.* again.
  */
 "use client";
 import { useCallback, useState } from "react";
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import {
+  Connection,
+  Keypair,
+  PublicKey,
+  Transaction,
+  ComputeBudgetProgram,
+} from "@solana/web3.js";
+import {
+  getAssociatedTokenAddressSync,
+  createAssociatedTokenAccountInstruction,
+} from "@solana/spl-token";
 import { PmAmmClient } from "@pm-amm/sdk";
 import { PROGRAM_ID, MUSDC_MINT } from "@/lib/constants";
 
@@ -15,7 +35,7 @@ export interface ClaimResult {
   signature: string;
   solscanUrl: string;
   marketPda: string;
-  amountUsdc: number; // approximate mUSDC received
+  amountUsdc: number; // mUSDC received (balance delta)
 }
 
 export interface ClaimError {
@@ -47,7 +67,6 @@ export function useClaim() {
 
       const conn = new Connection(PUBLIC_RPC, "confirmed");
 
-      // Use send.claimWinnings (auto CU + ATA)
       const client = PmAmmClient.fromProvider(
         {
           connection: conn,
@@ -66,17 +85,72 @@ export function useClaim() {
         MUSDC_MINT,
       );
 
-      const signature = await client.send.claimWinnings(marketPda);
+      // mUSDC balance before, so the result can report what was actually paid.
+      const userCollateralAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
+      const balBefore = await conn
+        .getTokenAccountBalance(userCollateralAta)
+        .then((b) => b.value.uiAmount ?? 0)
+        .catch(() => 0);
 
+      // Create any missing token accounts first (same as the swap: the
+      // claim ix does NOT auto-create them).
+      const yesMint = client.yesMint(marketPda);
+      const noMint = client.noMint(marketPda);
+      const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
+      const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+      const ataIxs = [];
+      for (const [ata, mint] of [
+        [userYesAta, yesMint],
+        [userNoAta, noMint],
+        [userCollateralAta, MUSDC_MINT],
+      ] as const) {
+        if (!(await conn.getAccountInfo(ata))) {
+          ataIxs.push(
+            createAssociatedTokenAccountInstruction(
+              kp.publicKey,
+              ata,
+              kp.publicKey,
+              mint,
+            ),
+          );
+        }
+      }
+
+      const claimIx = await client.ix.claimWinnings({
+        signer: kp.publicKey,
+        market: marketPda,
+        collateralMint: MUSDC_MINT,
+      });
+
+      const tx = new Transaction().add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+        ...ataIxs,
+        claimIx,
+      );
+      tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+      tx.feePayer = kp.publicKey;
+      tx.partialSign(kp);
+
+      const signature = await conn.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+      });
+
+      // Wait for confirmation (HTTP polling, no WS)
       await conn.confirmTransaction(signature, "confirmed");
 
       const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
+
+      const balAfter = await conn
+        .getTokenAccountBalance(userCollateralAta)
+        .then((b) => b.value.uiAmount ?? 0)
+        .catch(() => balBefore);
 
       setResult({
         signature,
         solscanUrl,
         marketPda: marketPda.toBase58(),
-        amountUsdc: 0, // post-balances needed to know exact amount
+        amountUsdc: Math.max(0, balAfter - balBefore),
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

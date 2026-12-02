@@ -33,7 +33,7 @@ import LivePricePanel from "./live-price";
 import WalletPanel from "./wallet-panel";
 import { useLiveMarket, useMarketOdds, type LiveMarket } from "./hooks/useLiveMarket";
 import { useSwap } from "./hooks/useSwap";
-import { useClaim } from "./hooks/useClaim";
+import { useClaim, type ClaimError, type ClaimResult } from "./hooks/useClaim";
 import { DARK, LIGHT, PURPLE, type Theme } from "./theme";
 import { quoteSwap } from "@/lib/pm-amm/pm-amm-helpers";
 
@@ -305,11 +305,17 @@ function SettledMarketCard({
   t,
   onClaim,
   claimPending,
+  claimError,
+  claimResult,
+  showClaimStatus,
 }: {
   market: LiveMarket;
   t: Theme;
   onClaim: (marketPda: PublicKey) => void;
   claimPending: boolean;
+  claimError: ClaimError | null;
+  claimResult: ClaimResult | null;
+  showClaimStatus: boolean;
 }) {
   const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
   const won = market.winningSide === 1;
@@ -356,6 +362,17 @@ function SettledMarketCard({
         >
           {claimPending ? "Claiming…" : "Claim"}
         </button>
+        {showClaimStatus && claimError && (
+          <p style={{ marginTop: 8, fontSize: 12, color: t.redText, textAlign: "left" }}>
+            Claim failed: {claimError.message} {claimError.code && `(${claimError.code})`}
+          </p>
+        )}
+        {showClaimStatus && claimResult && (
+          <div style={{ marginTop: 8, padding: 8, background: t.greenTint, borderRadius: 8, fontSize: 12, textAlign: "left" }}>
+            <div><b>✅ Claimed {claimResult.amountUsdc.toFixed(2)} mUSDC!</b></div>
+            <div>Tx: <a href={claimResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{claimResult.signature.slice(0, 12)}…{claimResult.signature.slice(-8)}</a></div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -371,6 +388,24 @@ export default function Home() {
   });
   const [walletOpen, setWalletOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Burner wallet address for the header button: once a wallet exists,
+  // "Get Started" becomes the short address (standard dApp behavior).
+  // Read from the same localStorage key the wallet panel writes.
+  const readBurnerPk = () => {
+    try {
+      const raw = window.localStorage.getItem("fm-burner");
+      return raw ? (JSON.parse(raw).publicKey as string) : null;
+    } catch {
+      return null;
+    }
+  };
+  const [burnerPk, setBurnerPk] = useState<string | null>(() =>
+    typeof window === "undefined" ? null : readBurnerPk(),
+  );
+  // Which settled market the last Claim tap targeted — claim status is
+  // shown only on that card (error/result used to be destructured and
+  // never rendered anywhere, so a failed claim looked like nothing happened).
+  const [lastClaimPda, setLastClaimPda] = useState<string | null>(null);
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [amount, setAmount] = useState(25);
   const [query, setQuery] = useState("");
@@ -451,6 +486,7 @@ export default function Home() {
 
   // Handle claim execution
   const handleClaim = async (marketPda: PublicKey) => {
+    setLastClaimPda(marketPda.toBase58());
     await executeClaim(marketPda);
   };
 
@@ -517,11 +553,14 @@ export default function Home() {
             <button onClick={() => setLight(!light)} style={themeBtn} aria-label={light ? "Switch to dark mode" : "Switch to light mode"}>
               {light ? "☾ Dark" : "☀ Light"}
             </button>
-            <button onClick={() => setWalletOpen(true)} style={getStartedBtn} className="fm-get-started">Get Started</button>
+            <button onClick={() => setWalletOpen(true)} style={getStartedBtn} className="fm-get-started">{burnerPk ? `${burnerPk.slice(0, 4)}…${burnerPk.slice(-4)}` : "Get Started"}</button>
             <button onClick={() => setMenuOpen(!menuOpen)} style={burgerBtn} aria-label="Menu">☰</button>
           </div>
           {menuOpen && (
-            <div style={{ position: "absolute", top: "100%", right: 0, background: t.card, border: `1px solid ${t.border}`, borderRadius: 14, padding: 8, minWidth: 220, boxShadow: "0 12px 32px rgba(0,0,0,0.35)", zIndex: 20 }}>
+            <>
+              {/* Click-outside backdrop: any tap outside the menu closes it. */}
+              <div onClick={() => setMenuOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 15 }} />
+              <div style={{ position: "absolute", top: "100%", right: 0, background: t.card, border: `1px solid ${t.border}`, borderRadius: 14, padding: 8, minWidth: 220, boxShadow: "0 12px 32px rgba(0,0,0,0.35)", zIndex: 20 }}>
               {cats.map((c) => (
                 <button
                   key={c}
@@ -536,7 +575,8 @@ export default function Home() {
                   {light ? "☾ Switch to dark mode" : "☀ Switch to light mode"}
                 </button>
               </div>
-            </div>
+              </div>
+            </>
           )}
           <nav style={catNav} className="fm-catnav" ref={navRef}>
             {cats.map((c) => (
@@ -692,6 +732,9 @@ export default function Home() {
               t={t}
               onClaim={handleClaim}
               claimPending={claimPending}
+              claimError={claimError}
+              claimResult={claimResult}
+              showClaimStatus={lastClaimPda === m.marketPda.toBase58()}
             />
           ))
         ) : (
@@ -803,7 +846,7 @@ export default function Home() {
           side={side}
           amount={amount}
           shares={shares}
-          onClose={() => setWalletOpen(false)}
+          onClose={() => { setWalletOpen(false); setBurnerPk(readBurnerPk()); }}
         />
       )}
     </div>
