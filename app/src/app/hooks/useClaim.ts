@@ -14,10 +14,19 @@
  * client.send.* again.
  *
  * winningBalance(marketPda, winningSide) reads the user's winning-side
- * token balance — the Claim button only shows when it is > 0, so after a
- * claim (which burns the shares) the button disappears on the next check.
+ * token balance — the Claim button only shows when it is a confirmed
+ * number > 0, so after a claim (which burns the shares) the button
+ * disappears on the next check, and a market the user never traded never
+ * shows a button that would fail 0x1776 (proven 2026-12-02: Lyso tapped
+ * Claim on a YES WON row he held no shares in and got the raw 0x1776 dump).
+ *
  * claimAll(markets) claims every market with a positive winning balance,
- * one tx at a time, and reports claimed / total / failed.
+ * one tx at a time, and reports claimed / total / failed. It takes the
+ * FULL settled list (all pages), not just the 5 on screen — Claim All
+ * used to receive only the current page, so it claimed at most 5 markets
+ * (Lyso 2026-12-02). The balance scan is ONE getMultipleAccountsInfo
+ * call for all winning ATAs (amount = u64 LE @ offset 64 in the SPL
+ * token account, /1e6), not one RPC read per market.
  */
 "use client";
 import { useCallback, useState } from "react";
@@ -33,7 +42,7 @@ import {
   createAssociatedTokenAccountInstruction,
 } from "@solana/spl-token";
 import { PmAmmClient } from "@pm-amm/sdk";
-import { withRpcRetry, isRateLimitError } from "@/lib/rpc-retry";
+import { withRpcRetry, isRateLimitError, confirmSignatureFast } from "@/lib/rpc-retry";
 import { PROGRAM_ID, MUSDC_MINT } from "@/lib/constants";
 
 const PUBLIC_RPC = "https://api.devnet.solana.com";
@@ -93,6 +102,20 @@ function makeClient(conn: Connection, kp: Keypair) {
   );
 }
 
+// One short human line for a claim failure. 0x1776 = "no winning shares
+// held" — the user tapped Claim on a market they hold no winning shares
+// in; the raw simulation dump (with all program logs) must never reach
+// the screen for that.
+function friendlyClaimError(msg: string): string {
+  if (/0x1776/i.test(msg)) {
+    return "Nothing to claim in this market — you hold no winning shares here.";
+  }
+  if (isRateLimitError(msg)) {
+    return "Devnet RPC is busy (rate limited) — wait a few seconds and tap Claim again.";
+  }
+  return msg.length > 200 ? msg.slice(0, 200) + "…" : msg;
+}
+
 export function useClaim() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<ClaimError | null>(null);
@@ -109,26 +132,34 @@ export function useClaim() {
     const conn = new Connection(PUBLIC_RPC, "confirmed");
     const client = makeClient(conn, kp);
 
-    // mUSDC balance before, so the result can report what was actually paid.
     const userCollateralAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
-    const balBefore = await withRpcRetry(() =>
-      conn
-        .getTokenAccountBalance(userCollateralAta)
-        .then((b) => b.value.uiAmount ?? 0)
-        .catch(() => 0),
-    );
-
-    // Create any missing token accounts first (same as the swap: the
-    // claim ix does NOT auto-create them). One getMultipleAccounts call
-    // instead of three getAccountInfo calls (fewer RPC calls = fewer
-    // chances to trip the public devnet 429 limit).
     const yesMint = client.yesMint(marketPda);
     const noMint = client.noMint(marketPda);
     const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
     const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+
+    // The mUSDC balance-before, the ATA existence check and the blockhash
+    // are independent — read them in parallel (same speed fix as useSwap:
+    // sequential reads locked the button for ~10s).
+    const [balBefore, ataInfos, { blockhash }] = await Promise.all([
+      withRpcRetry(() =>
+        conn
+          .getTokenAccountBalance(userCollateralAta)
+          .then((b) => b.value.uiAmount ?? 0)
+          .catch(() => 0),
+      ),
+      // One getMultipleAccountsInfo call instead of three getAccountInfo
+      // calls (fewer RPC calls = fewer chances to trip the 429 limit).
+      withRpcRetry(() =>
+        conn.getMultipleAccountsInfo([userYesAta, userNoAta, userCollateralAta]),
+      ),
+      withRpcRetry(() => conn.getLatestBlockhash()),
+    ]);
+
+    // Create any missing token accounts first (same as the swap: the
+    // claim ix does NOT auto-create them).
     const ataList = [userYesAta, userNoAta, userCollateralAta];
     const ataMints = [yesMint, noMint, MUSDC_MINT];
-    const ataInfos = await withRpcRetry(() => conn.getMultipleAccountsInfo(ataList));
     const ataIxs = [];
     for (const [i, ata] of ataList.entries()) {
       if (!ataInfos[i]) {
@@ -154,7 +185,7 @@ export function useClaim() {
       ...ataIxs,
       claimIx,
     );
-    tx.recentBlockhash = (await withRpcRetry(() => conn.getLatestBlockhash())).blockhash;
+    tx.recentBlockhash = blockhash;
     tx.feePayer = kp.publicKey;
     tx.partialSign(kp);
 
@@ -163,9 +194,10 @@ export function useClaim() {
       preflightCommitment: "confirmed",
     });
 
-    // Wait for confirmation (HTTP polling, no WS). Retried on 429:
-    // re-polling a signature that is already sent is safe.
-    await withRpcRetry(() => conn.confirmTransaction(signature, "confirmed"), { attempts: 2 });
+    // Fast confirmation poll (~700ms). A timeout does NOT mean the claim
+    // failed (preflight already passed) — the receipt still reports the
+    // balance delta below, which is the ground truth.
+    await confirmSignatureFast(conn, signature);
 
     const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
 
@@ -185,8 +217,9 @@ export function useClaim() {
   }, []);
 
   // The user's winning-side token balance for a market.
-  // null = no burner wallet (unknown) — or the read failed after retries,
-  // so the Claim button stays visible instead of hiding on a 429.
+  // null = no burner wallet (unknown) — or the read failed after retries.
+  // The Claim button only renders on a confirmed number > 0, so null
+  // hides it instead of showing a button that fails 0x1776.
   // 0 = no winning shares (nothing to claim).
   const winningBalance = useCallback(
     async (marketPda: PublicKey, winningSide: number): Promise<number | null> => {
@@ -217,12 +250,7 @@ export function useClaim() {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[useClaim] claim failed:", msg);
         const codeMatch = msg.match(/0x[0-9a-f]+/i);
-        const message = isRateLimitError(msg)
-          ? "Devnet RPC is busy (rate limited) — wait a few seconds and tap Claim again."
-          : msg.length > 200
-            ? msg.slice(0, 200) + "…"
-            : msg;
-        setError({ message, code: codeMatch ? codeMatch[0] : undefined });
+        setError({ message: friendlyClaimError(msg), code: codeMatch ? codeMatch[0] : undefined });
       } finally {
         setPending(false);
       }
@@ -231,15 +259,19 @@ export function useClaim() {
   );
 
   // Claim every market with a positive winning balance, one tx at a time.
-  // Markets with no winning shares are skipped; one market's failure does
-  // not abort the rest.
+  // `markets` is the FULL settled list (all pages) — the caller passes
+  // settledAll from useLiveMarket, not just the 5 on screen.
+  // The balance scan is ONE batched read for all winning ATAs; markets
+  // with no winning shares are skipped; one market's failure does not
+  // abort the rest.
   const claimAll = useCallback(
     async (markets: { marketPda: PublicKey; winningSide: number }[]) => {
       setClaimAllPending(true);
       setClaimAllResult(null);
       setClaimAllProgress({ done: 0, total: markets.length });
       const out: ClaimAllResult = { claimed: 0, totalUsdc: 0, skipped: 0, failed: [] };
-      if (!loadBurner()) {
+      const kp = loadBurner();
+      if (!kp) {
         out.failed = markets.map((m) => ({
           pda: m.marketPda.toBase58(),
           message: "No burner wallet found — create one first",
@@ -248,10 +280,40 @@ export function useClaim() {
         setClaimAllPending(false);
         return;
       }
+      const conn = new Connection(PUBLIC_RPC, "confirmed");
+      const client = makeClient(conn, kp);
+
+      // One batched balance read for every winning ATA. SPL token account
+      // layout: mint (32) + owner (32) + amount u64 LE @ offset 64.
+      // YES/NO shares have 6 decimals (proven: 133.090049 shares =
+      // 133090049 raw), so raw / 1e6 is the human balance.
+      let balances: number[];
+      try {
+        const atas = markets.map((m) => {
+          const mint = m.winningSide === 1 ? client.yesMint(m.marketPda) : client.noMint(m.marketPda);
+          return getAssociatedTokenAddressSync(mint, kp.publicKey);
+        });
+        const infos = await withRpcRetry(() => conn.getMultipleAccountsInfo(atas));
+        balances = infos.map((info) => {
+          if (!info) return 0;
+          const data = info.data as Buffer;
+          if (!data || data.length < 72) return 0;
+          return Number(data.readBigUInt64LE(64)) / 1_000_000;
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        out.failed = markets.map((m) => ({
+          pda: m.marketPda.toBase58(),
+          message: friendlyClaimError(msg),
+        }));
+        setClaimAllResult(out);
+        setClaimAllPending(false);
+        return;
+      }
+
       for (const [i, m] of markets.entries()) {
         try {
-          const bal = await winningBalance(m.marketPda, m.winningSide);
-          if (bal === null || bal <= 0) {
+          if (balances[i] <= 0) {
             out.skipped++;
           } else {
             const r = await claimOne(m.marketPda);
@@ -261,7 +323,7 @@ export function useClaim() {
         } catch (e: unknown) {
           out.failed.push({
             pda: m.marketPda.toBase58(),
-            message: e instanceof Error ? e.message : String(e),
+            message: friendlyClaimError(e instanceof Error ? e.message : String(e)),
           });
         }
         setClaimAllProgress({ done: i + 1, total: markets.length });
@@ -269,7 +331,7 @@ export function useClaim() {
       setClaimAllResult(out);
       setClaimAllPending(false);
     },
-    [claimOne, winningBalance],
+    [claimOne],
   );
 
   return {

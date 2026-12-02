@@ -15,6 +15,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import type { MarketAccount } from "@pm-amm/sdk";
 import { PmAmmClient } from "@pm-amm/sdk";
 import { capitalPhi } from "@pm-amm/sdk/math";
+import { withRpcRetry } from "@/lib/rpc-retry";
 import { PROGRAM_ID, MUSDC_MINT } from "@/lib/constants";
 
 const PUBLIC_RPC = "https://api.devnet.solana.com";
@@ -298,31 +299,43 @@ async function fetchActiveMarketFromChain(
 
 /**
  * Fetch settled (resolved but unclaimed or just historical) markets.
- * Returns up to `limit` resolved markets sorted by endTs descending,
- * plus the total count of resolved keeper markets (for pagination).
+ * Returns the `limit` resolved markets starting at `offset`, sorted by
+ * endTs descending, plus the total count of resolved keeper markets and
+ * the FULL list of settled market PDAs + winning sides (for Claim All,
+ * which must scan every settled market, not just the page on screen).
  * Fetches resolution data from Pyth Hermes for each market.
+ * The per-market fetchMarket is retried on 429 — without a retry, a
+ * rate-limited read drops the row entirely and the list shows fewer
+ * markets than the limit (proven 2026-12-02: "Showing 2 of 67" with a
+ * limit of 5, and Load more seemingly doing nothing).
  */
 async function fetchSettledMarkets(
   accounts: ProgramMarketAccount[],
   conn: Connection,
   limit = 5,
-): Promise<{ markets: LiveMarket[]; total: number }> {
-  if (!accounts || accounts.length === 0) return { markets: [], total: 0 };
+  offset = 0,
+): Promise<{
+  markets: LiveMarket[];
+  total: number;
+  all: { marketPda: PublicKey; winningSide: number }[];
+}> {
+  if (!accounts || accounts.length === 0) return { markets: [], total: 0, all: [] };
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
   // Select locally from the raw bytes: resolved markets, newest first.
-  const picked: { pubkey: PublicKey; endTs: number }[] = [];
+  const picked: { pubkey: PublicKey; endTs: number; winningSide: number }[] = [];
   for (const { pubkey, account } of accounts) {
     const basics = decodeMarketBasics(account.data);
     if (!basics || !basics.resolved) continue;
     // Only the keeper's own markets.
     if (basics.authority !== KEEPER_AUTHORITY) continue;
-    picked.push({ pubkey, endTs: basics.endTs });
+    picked.push({ pubkey, endTs: basics.endTs, winningSide: basics.winningSide });
   }
   picked.sort((a, b) => b.endTs - a.endTs);
-  const chosen = picked.slice(0, limit);
-  if (chosen.length === 0) return { markets: [], total: picked.length };
+  const all = picked.map(({ pubkey, winningSide }) => ({ marketPda: pubkey, winningSide }));
+  const chosen = picked.slice(offset, offset + limit);
+  if (chosen.length === 0) return { markets: [], total: picked.length, all };
 
   const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
 
@@ -333,7 +346,7 @@ async function fetchSettledMarkets(
       chosen.map(async ({ pubkey }): Promise<LiveMarket | null> => {
         let m: MarketAccount | null = null;
         try {
-          m = await client.fetchMarket(pubkey);
+          m = await withRpcRetry(() => client.fetchMarket(pubkey), { attempts: 2 });
         } catch {
           return null;
         }
@@ -393,13 +406,17 @@ async function fetchSettledMarkets(
       .sort((a, b) => b.endTs - a.endTs)
       .slice(0, limit),
     total: picked.length,
+    all,
   };
 }
 
-export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
+export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5, settledOffset = 0) {
   const [market, setMarket] = useState<LiveMarket | null>(null);
   const [settled, setSettled] = useState<LiveMarket[]>([]);
   const [settledTotal, setSettledTotal] = useState(0);
+  // Every settled keeper market (PDA + winning side, newest first) —
+  // Claim All scans this, not just the page on screen.
+  const [settledAll, setSettledAll] = useState<{ marketPda: PublicKey; winningSide: number }[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -420,7 +437,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
       // to hold the featured card back ~20s, so the first paint stayed on
       // WAITING long after a live market existed.
       const activeP = fetchActiveMarketFromChain(accounts, conn);
-      const settledP = fetchSettledMarkets(accounts, conn, settledLimit);
+      const settledP = fetchSettledMarkets(accounts, conn, settledLimit, settledOffset);
       const result = await activeP;
       if (result) {
         setMarket(result.market);
@@ -430,6 +447,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
       const settledRes = await settledP;
       setSettled(settledRes.markets);
       setSettledTotal(settledRes.total);
+      setSettledAll(settledRes.all);
       pollMs.current = POLL_BASE_MS; // reset backoff on success
     } catch (e) {
       const msg = e instanceof Error ? e.message : "fetch error";
@@ -439,7 +457,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
     } finally {
       setLoading(false);
     }
-  }, [rpcUrl, settledLimit]);
+  }, [rpcUrl, settledLimit, settledOffset]);
 
   const schedule = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -465,7 +483,7 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5) {
     };
   }, [fetch_, schedule]);
 
-  return { market, settled, settledTotal, loading, error, refresh: fetch_ };
+  return { market, settled, settledTotal, settledAll, loading, error, refresh: fetch_ };
 }
 
 /**

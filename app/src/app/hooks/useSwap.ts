@@ -6,6 +6,12 @@
  * The RPC proxy (/api/rpc) is used for READS only (getting market data).
  * Writes (swap, claim) go DIRECT to the public devnet RPC — the signed
  * tx is sent raw and the RPC just broadcasts it; no API key needed.
+ *
+ * SPEED: the four pre-send reads (gas check, fresh market read, ATA
+ * check, blockhash) run IN PARALLEL, and confirmation polls every ~700ms
+ * instead of web3.js's ~2s confirmTransaction — the old sequential flow
+ * locked the Trade button for ~10s, so a second tap right after the
+ * first felt like nothing executes (Lyso 2026-12-02).
  */
 "use client";
 import { useCallback, useState } from "react";
@@ -20,7 +26,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction 
 import { PmAmmClient } from "@pm-amm/sdk";
 import type { SwapDirection } from "@pm-amm/sdk";
 import { quoteSwap, minOutput } from "@/lib/pm-amm/pm-amm-helpers";
-import { withRpcRetry, isRateLimitError } from "@/lib/rpc-retry";
+import { withRpcRetry, isRateLimitError, confirmSignatureFast } from "@/lib/rpc-retry";
 import { PROGRAM_ID, MUSDC_MINT, RPC_URL } from "@/lib/constants";
 
 const PUBLIC_RPC = "https://api.devnet.solana.com";
@@ -33,6 +39,10 @@ export interface SwapResult {
   amountIn: number; // human mUSDC
   amountOut: number; // human tokens (YES or NO)
   avgPrice: number;
+  // False when the tx was sent but confirmation timed out — the tx
+  // usually still lands (preflight already passed); the UI must say
+  // "sent, check Solscan" instead of "confirmed".
+  confirmed: boolean;
 }
 
 export interface SwapError {
@@ -42,6 +52,9 @@ export interface SwapError {
 
 export function useSwap() {
   const [pending, setPending] = useState(false);
+  // What the swap is doing right now — the Trade button shows it, so a
+  // 3–5s flow reads as working instead of stuck.
+  const [phase, setPhase] = useState<"checking" | "sending" | "confirming" | null>(null);
   const [error, setError] = useState<SwapError | null>(null);
   const [result, setResult] = useState<SwapResult | null>(null);
 
@@ -68,6 +81,7 @@ export function useSwap() {
       amountInHuman: number,
     ) => {
       setPending(true);
+      setPhase("checking");
       setError(null);
       setResult(null);
 
@@ -87,30 +101,17 @@ export function useSwap() {
         // 2. Set up connection + client
         const conn = new Connection(PUBLIC_RPC, "confirmed");
 
-        // 2b. Gas check — a burner with ~0 SOL fails the swap simulation
-        // with the cryptic "This account may not be used to pay transaction
-        // fees". Catch it here with a plain message instead (proven
-        // 2026-12-02: the pm-AMM faucet's SOL reserve is empty, so a
-        // freshly funded burner holds mUSDC but 0 SOL).
-        // The read is retried on 429: the public devnet RPC rate-limits
-        // per IP and the page's own 15s poll already makes ~11 calls, so
-        // a trade's first read can 429 even when nothing is wrong (proven
-        // 2026-12-02: Lyso's $50 trade died on this getBalance with 429).
-        const solBal = await withRpcRetry(() => conn.getBalance(kp.publicKey));
-        if (solBal < 0.005 * 1_000_000_000) {
-          throw new Error(
-            "Burner has no SOL for gas — tap Fund in the wallet panel first (it tops up SOL from the Solana devnet faucet).",
-          );
-        }
-
         // 3. Determine swap direction and amount in raw 6dp units
         const direction: SwapDirection =
           side === "yes" ? "usdcToYes" : "usdcToNo";
         const amountInRaw = Math.floor(amountInHuman * 1_000_000); // human → raw
 
-        // 4. Set up the client, then re-read the market FRESH from the
-        // chain and quote from that — never from a cached snapshot (see
-        // the docstring above: stale reserves → SlippageExceeded 6007).
+        // 4. Set up the client, then read everything the tx needs IN
+        // PARALLEL — the gas check, the fresh market read, the ATA
+        // existence check and the blockhash are independent. The old code
+        // awaited them one by one (4 sequential RPC round-trips, each
+        // 1–3s on the public RPC, worse with 429 backoff), which is why
+        // a tap felt like nothing was happening for ~10s.
         const client = PmAmmClient.fromProvider(
           {
             connection: conn,
@@ -129,7 +130,34 @@ export function useSwap() {
           MUSDC_MINT,
         );
 
-        const freshMarket = await withRpcRetry(() => client.fetchMarket(marketPda));
+        const yesMint = client.yesMint(marketPda);
+        const noMint = client.noMint(marketPda);
+        const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
+        const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+        const [solBal, freshMarket, ataInfos, { blockhash }] = await Promise.all([
+          // Gas check — a burner with ~0 SOL fails the swap simulation
+          // with the cryptic "This account may not be used to pay transaction
+          // fees". Catch it here with a plain message instead (proven
+          // 2026-12-02: the pm-AMM faucet's SOL reserve is empty, so a
+          // freshly funded burner holds mUSDC but 0 SOL). Retried on 429:
+          // the public devnet RPC rate-limits per IP and the page's own
+          // 15s poll already makes ~11 calls (proven 2026-12-02: Lyso's
+          // $50 trade died on this getBalance with 429).
+          withRpcRetry(() => conn.getBalance(kp.publicKey)),
+          // Fresh market read — never quote from a cached snapshot (see
+          // the docstring above: stale reserves → SlippageExceeded 6007).
+          withRpcRetry(() => client.fetchMarket(marketPda)),
+          // One getMultipleAccountsInfo call instead of two getAccountInfo
+          // calls (fewer RPC calls = fewer chances to trip the 429 limit).
+          withRpcRetry(() => conn.getMultipleAccountsInfo([userYesAta, userNoAta])),
+          withRpcRetry(() => conn.getLatestBlockhash()),
+        ]);
+
+        if (solBal < 0.005 * 1_000_000_000) {
+          throw new Error(
+            "Burner has no SOL for gas — tap Fund in the wallet panel first (it tops up SOL from the Solana devnet faucet).",
+          );
+        }
         if (!freshMarket) throw new Error("Market not found on-chain — it may have just settled; wait for the next one.");
         const quote = quoteSwap(freshMarket, direction, amountInRaw);
         const minOutRaw = minOutput(quote);
@@ -139,15 +167,8 @@ export function useSwap() {
         // hits AccountNotInitialized (0xbc4) without this step (proven
         // 2026-12-02 in the Day 3 E2E close-out — the first swap attempt
         // failed exactly here). Create whichever ATA is missing first.
-        const yesMint = client.yesMint(marketPda);
-        const noMint = client.noMint(marketPda);
-        const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
-        const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
-        // One getMultipleAccounts call instead of two getAccountInfo calls
-        // (fewer RPC calls = fewer chances to trip the 429 limit).
-        const ataList = [userYesAta, userNoAta];
         const ataMints = [yesMint, noMint];
-        const ataInfos = await withRpcRetry(() => conn.getMultipleAccountsInfo(ataList));
+        const ataList = [userYesAta, userNoAta];
         const ataIxs = [];
         for (const [i, ata] of ataList.entries()) {
           if (!ataInfos[i]) {
@@ -179,20 +200,23 @@ export function useSwap() {
           swapIx,
         );
 
-        const { blockhash } = await withRpcRetry(() => conn.getLatestBlockhash());
         tx.recentBlockhash = blockhash;
         tx.feePayer = kp.publicKey;
 
         // Sign and send
+        setPhase("sending");
         tx.partialSign(kp);
         const signature = await conn.sendRawTransaction(tx.serialize(), {
           skipPreflight: false,
           preflightCommitment: "confirmed",
         });
 
-        // Wait for confirmation (HTTP polling, no WS). Retried on 429:
-        // re-polling a signature that is already sent is safe.
-        await withRpcRetry(() => conn.confirmTransaction(signature, "confirmed"), { attempts: 2 });
+        // Fast confirmation poll (~700ms) instead of web3.js's ~2s
+        // confirmTransaction. A timeout here does NOT mean the tx failed
+        // (preflight already passed) — the result still reports the tx
+        // with confirmed: false and the UI says "sent, check Solscan".
+        setPhase("confirming");
+        const confirmStatus = await confirmSignatureFast(conn, signature);
 
         const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
 
@@ -207,6 +231,7 @@ export function useSwap() {
           amountIn: amountInHuman,
           amountOut,
           avgPrice: quote.avgPrice,
+          confirmed: confirmStatus === "confirmed",
         });
       } catch (e: unknown) {
         const raw = e instanceof Error ? e.message : String(e);
@@ -231,10 +256,11 @@ export function useSwap() {
         setError({ message, code });
       } finally {
         setPending(false);
+        setPhase(null);
       }
     },
     [],
   );
 
-  return { execute, pending, error, result, clearResult: () => setResult(null) };
+  return { execute, pending, phase, error, result, clearResult: () => setResult(null) };
 }

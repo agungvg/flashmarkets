@@ -318,8 +318,10 @@ function SettledMarketCard({
   claimResult: ClaimResult | null;
   showClaimStatus: boolean;
   // User's winning-side token balance. null = unknown (no burner / not
-  // loaded yet) — show the button. 0 = no winning shares — hide it, so a
-  // claimed market's button disappears instead of staying clickable.
+  // loaded yet / read failed) — hide the button: showing it on an unknown
+  // balance let Lyso tap Claim on a market he held no shares in and get
+  // the raw 0x1776 dump (2026-12-02). 0 = no winning shares — hide it,
+  // so a claimed market's button disappears instead of staying clickable.
   winningBalance: number | null;
 }) {
   const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
@@ -377,7 +379,7 @@ function SettledMarketCard({
           <>
         <div style={{ fontSize: 14, fontWeight: 700, color: won ? t.greenText : t.redText }}>1 mUSDC / winning share</div>
         <div style={{ fontSize: 12, color: t.muted }}>via claimWinnings</div>
-        {winningBalance !== 0 && (
+        {winningBalance != null && winningBalance > 0 && (
           <button
             onClick={() => onClaim(market.marketPda)}
             disabled={claimPending}
@@ -443,8 +445,12 @@ export default function Home() {
   // shown only on that card (error/result used to be destructured and
   // never rendered anywhere, so a failed claim looked like nothing happened).
   const [lastClaimPda, setLastClaimPda] = useState<string | null>(null);
-  // History pagination: 5 settled markets per page, "Load more" grows it.
-  const [settledLimit, setSettledLimit] = useState(5);
+  // History pagination: 5 settled markets per page, numbered pages with
+  // First/Last (Lyso 2026-12-02 — Load more was replaced: it only grew
+  // the fetch limit while rate-limited reads kept dropping rows, so it
+  // looked like nothing happened).
+  const SETTLED_PAGE_SIZE = 5;
+  const [settledPage, setSettledPage] = useState(1);
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [amount, setAmount] = useState(25);
   const [query, setQuery] = useState("");
@@ -477,15 +483,25 @@ export default function Home() {
   const lbRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
 
-  const { market: liveMarket, settled, settledTotal, loading: marketLoading, error: marketError, refresh: refreshMarket } = useLiveMarket(undefined, settledLimit);
+  const { market: liveMarket, settled, settledTotal, settledAll, loading: marketLoading, error: marketError, refresh: refreshMarket } = useLiveMarket(undefined, SETTLED_PAGE_SIZE, (settledPage - 1) * SETTLED_PAGE_SIZE);
   // The open market leads the history list with a LIVE status, so its
   // status is visible immediately instead of only after it settles (~5 min).
   const historyList =
     liveMarket && !liveMarket.resolved && !liveMarket.expired
       ? [liveMarket, ...settled]
       : settled;
+  // Numbered pagination window: up to 5 page numbers around the current
+  // page (First/Last always jump to the ends). Only shown when there are
+  // more settled markets than one page holds.
+  const totalPages = Math.max(1, Math.ceil(settledTotal / SETTLED_PAGE_SIZE));
+  const pageStart = settledTotal === 0 ? 0 : (settledPage - 1) * SETTLED_PAGE_SIZE + 1;
+  const pageEnd = Math.min(settledPage * SETTLED_PAGE_SIZE, settledTotal);
+  const pageWinStart = Math.max(1, Math.min(settledPage - 2, totalPages - 4));
+  const pageWinEnd = Math.min(totalPages, pageWinStart + 4);
+  const pageNums: number[] = [];
+  for (let p = pageWinStart; p <= pageWinEnd; p++) pageNums.push(p);
   const { yesPrice, loading: oddsLoading } = useMarketOdds(liveMarket);
-  const { execute: executeSwap, pending: swapPending, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
+  const { execute: executeSwap, pending: swapPending, phase: swapPhase, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
   const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult, winningBalance, claimAll: executeClaimAll, claimAllPending, claimAllProgress, claimAllResult } = useClaim();
 
   // Preview from the SAME quote the execution uses (quoteSwap on the AMM
@@ -543,9 +559,11 @@ export default function Home() {
     await executeClaim(marketPda);
   };
 
-  // Claim every settled market with winning shares, in one tap.
+  // Claim every settled market with winning shares, in one tap — across
+  // ALL pages, not just the 5 on screen (Lyso 2026-12-02: Claim All only
+  // claimed 5). settledAll is the full settled list from the hook.
   const handleClaimAll = async () => {
-    await executeClaimAll(settled.map((m) => ({ marketPda: m.marketPda, winningSide: m.winningSide })));
+    await executeClaimAll(settledAll);
   };
 
   // Winning-share balance per settled market — the Claim button only shows
@@ -555,6 +573,11 @@ export default function Home() {
   // (not on every 15s poll — balances only change on trade/claim).
   const [claimable, setClaimable] = useState<Record<string, number | null>>({});
   const settledPdas = settled.map((m) => m.marketPda.toBase58()).join(",");
+  // One delayed re-check per settled set when any balance read came back
+  // unknown (429 after retries) — otherwise a null balance would hide
+  // the Claim button until the next market settles (~5 min).
+  const [claimableRetryTick, setClaimableRetryTick] = useState(0);
+  const claimableRetryKey = useRef("");
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -563,14 +586,19 @@ export default function Home() {
       for (const m of settled) {
         entries.push([m.marketPda.toBase58(), await winningBalance(m.marketPda, m.winningSide)]);
       }
-      if (!cancelled) setClaimable(Object.fromEntries(entries));
+      if (cancelled) return;
+      setClaimable(Object.fromEntries(entries));
+      if (entries.some(([, v]) => v === null) && claimableRetryKey.current !== settledPdas) {
+        claimableRetryKey.current = settledPdas;
+        setTimeout(() => setClaimableRetryTick((t) => t + 1), 5000);
+      }
     })();
     return () => {
       cancelled = true;
     };
     // settledPdas (not settled) keeps this from re-running on every poll.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settledPdas, claimResult, claimAllResult, winningBalance]);
+  }, [settledPdas, claimResult, claimAllResult, winningBalance, claimableRetryTick]);
 
   const onCat = (name: string) => {
     setCat(name);
@@ -755,7 +783,7 @@ export default function Home() {
                 opacity: swapPending ? 0.7 : 1,
               }}
             >
-              {swapPending ? "Swapping…" : liveMarket?.resolved ? "Resolved" : liveMarket?.expired ? "Expired" : "Trade"}
+              {swapPending ? (swapPhase === "checking" ? "Checking price…" : swapPhase === "sending" ? "Sending…" : swapPhase === "confirming" ? "Confirming…" : "Swapping…") : liveMarket?.resolved ? "Resolved" : liveMarket?.expired ? "Expired" : "Trade"}
             </button>
             {swapError && (
               <p style={{ marginTop: 10, fontSize: 12, color: t.redText }}>
@@ -763,10 +791,20 @@ export default function Home() {
               </p>
             )}
             {swapResult && (
-              <div style={{ marginTop: 10, padding: 10, background: t.greenTint, borderRadius: 8, fontSize: 12 }}>
-                <div><b>✅ Swap confirmed!</b></div>
-                <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
-                <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
+              <div style={{ marginTop: 10, padding: 10, background: swapResult.confirmed ? t.greenTint : t.card, border: swapResult.confirmed ? "none" : `1px solid ${t.border}`, borderRadius: 8, fontSize: 12 }}>
+                {swapResult.confirmed ? (
+                  <>
+                    <div><b>✅ Swap confirmed!</b></div>
+                    <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
+                    <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
+                  </>
+                ) : (
+                  <>
+                    <div><b>⚠️ Swap sent — not confirmed yet.</b></div>
+                    <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
+                    <div>Check Solscan before trading again — the tx usually still lands.</div>
+                  </>
+                )}
                 <button onClick={clearSwapResult} style={{ marginTop: 8, background: "transparent", border: "none", color: t.purpleLight, fontSize: 12, cursor: "pointer" }}>Dismiss</button>
               </div>
             )}
@@ -849,20 +887,29 @@ export default function Home() {
             />
           ))}
           {settledTotal > 0 && (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 13, color: t.muted }}>
-              <span>Showing {settled.length} of {settledTotal} settled markets</span>
-              <span style={{ display: "flex", gap: 8 }}>
-                {settledLimit > 5 && (
-                  <button onClick={() => setSettledLimit(5)} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 14px", fontSize: 13, fontWeight: 700, color: t.text, cursor: "pointer" }}>
-                    Show less
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 13, color: t.muted, flexWrap: "wrap", gap: 8 }}>
+              <span>Showing {pageStart}–{pageEnd} of {settledTotal} settled markets</span>
+              {settledTotal > SETTLED_PAGE_SIZE && (
+                <span style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <button disabled={settledPage <= 1} onClick={() => setSettledPage(1)} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 10px", fontSize: 13, fontWeight: 700, color: settledPage <= 1 ? t.muted : t.text, cursor: settledPage <= 1 ? "not-allowed" : "pointer", opacity: settledPage <= 1 ? 0.5 : 1 }}>
+                    « First
                   </button>
-                )}
-                {settled.length < settledTotal && (
-                  <button onClick={() => setSettledLimit((l) => l + 5)} style={{ background: PURPLE, border: "none", borderRadius: 999, padding: "6px 14px", fontSize: 13, fontWeight: 700, color: "#fff", cursor: "pointer" }}>
-                    Load more
+                  <button disabled={settledPage <= 1} onClick={() => setSettledPage((p) => Math.max(1, p - 1))} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 10px", fontSize: 13, fontWeight: 700, color: settledPage <= 1 ? t.muted : t.text, cursor: settledPage <= 1 ? "not-allowed" : "pointer", opacity: settledPage <= 1 ? 0.5 : 1 }}>
+                    ‹
                   </button>
-                )}
-              </span>
+                  {pageNums.map((p) => (
+                    <button key={p} onClick={() => setSettledPage(p)} style={{ background: p === settledPage ? PURPLE : "transparent", border: `1px solid ${p === settledPage ? PURPLE : t.border}`, borderRadius: 999, padding: "6px 11px", fontSize: 13, fontWeight: 700, color: p === settledPage ? "#fff" : t.text, cursor: "pointer" }}>
+                      {p}
+                    </button>
+                  ))}
+                  <button disabled={settledPage >= totalPages} onClick={() => setSettledPage((p) => Math.min(totalPages, p + 1))} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 10px", fontSize: 13, fontWeight: 700, color: settledPage >= totalPages ? t.muted : t.text, cursor: settledPage >= totalPages ? "not-allowed" : "pointer", opacity: settledPage >= totalPages ? 0.5 : 1 }}>
+                    ›
+                  </button>
+                  <button disabled={settledPage >= totalPages} onClick={() => setSettledPage(totalPages)} style={{ background: "transparent", border: `1px solid ${t.border}`, borderRadius: 999, padding: "6px 10px", fontSize: 13, fontWeight: 700, color: settledPage >= totalPages ? t.muted : t.text, cursor: settledPage >= totalPages ? "not-allowed" : "pointer", opacity: settledPage >= totalPages ? 0.5 : 1 }}>
+                    Last »
+                  </button>
+                </span>
+              )}
             </div>
           )}
           </>
