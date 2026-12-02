@@ -454,7 +454,7 @@ export default function Home() {
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [amount, setAmount] = useState(25);
   const [query, setQuery] = useState("");
-  const [cat, setCat] = useState("Trending");
+  const [cat, setCat] = useState("Live");
   const [filter, setFilter] = useState<"volume" | "volatility" | "soon">("volume");
   const [showAll, setShowAll] = useState(false);
   const [saved, setSaved] = useState<string[]>(() => {
@@ -478,7 +478,6 @@ export default function Home() {
 
   const t: Theme = light ? LIGHT : DARK;
   const tradeRef = useRef<HTMLElement | null>(null);
-  const liveRef = useRef<HTMLElement | null>(null);
   const marketsRef = useRef<HTMLDivElement | null>(null);
   const lbRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
@@ -606,12 +605,13 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settledPdas, claimResult, claimAllResult, winningBalance, claimableRetryTick]);
 
+  // Each top tab is its own PAGE now (Lyso 2026-12-02: one long scroll
+  // with everything stacked was too long). Switching tabs swaps the
+  // view instead of scrolling; each view starts at the top.
   const onCat = (name: string) => {
     setCat(name);
     setMenuOpen(false);
-    if (name === "Live" || name === "Up or Down") liveRef.current?.scrollIntoView({ behavior: "smooth" });
-    if (name === "SOL Price") marketsRef.current?.scrollIntoView({ behavior: "smooth" });
-    if (name === "Leaderboard") lbRef.current?.scrollIntoView({ behavior: "smooth" });
+    window.scrollTo({ top: 0 });
   };
 
   const visible = useMemo(() => {
@@ -713,6 +713,7 @@ export default function Home() {
         </div>
 
         {/* ---- Hero strip ---- */}
+        {cat === "Trending" && (
         <div style={{ marginTop: 22 }}>
           <h1 style={{ fontSize: 26, margin: 0, letterSpacing: "-0.02em" }} className="fm-hero-h1">
             A new 5-minute SOL market, every 5 minutes.
@@ -723,8 +724,10 @@ export default function Home() {
             Perps and onchain trading.
           </p>
         </div>
+        )}
 
         {/* ---- Featured live market + trade panel ---- */}
+        {(cat === "Live" || cat === "Up or Down") && (
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 320px", gap: 16, marginTop: 20, alignItems: "start" }} className="fm-live-grid">
           <LiveMarketCard
             market={liveMarket}
@@ -826,8 +829,11 @@ export default function Home() {
             </p>
           </aside>
         </div>
+        )}
 
         {/* ---- Hot Markets: next windows, Probly 3-col grid ---- */}
+        {(cat === "Trending" || cat === "Crypto" || cat === "SOL Price" || cat === "Watchlist") && (
+        <>
         <div style={sectionHead} ref={marketsRef}>
           <h2 style={sectionTitle}>SOL Price — 5-min Markets</h2>
           <button onClick={() => setShowAll(!showAll)} style={viewAll}>{showAll ? "Show less ‹" : "View All ›"}</button>
@@ -852,8 +858,12 @@ export default function Home() {
             ))
           )}
         </div>
+        </>
+        )}
 
         {/* ---- Just settled (real chain data) ---- */}
+        {(cat === "Live" || cat === "Up or Down") && (
+        <>
         <div style={sectionHead}>
           <h2 style={sectionTitle}>Just settled</h2>
           {settled.length > 0 && (
@@ -935,8 +945,12 @@ export default function Home() {
             </div>
           </div>
         )}
+        </>
+        )}
 
         {/* ---- Why Trust FlashMarkets (Probly 3-card layout, our copy) ---- */}
+        {cat === "Trending" && (
+        <>
         <div style={sectionHead} id="why-trust">
           <h2 style={sectionTitle}>Why Trust FlashMarkets</h2>
         </div>
@@ -953,8 +967,12 @@ export default function Home() {
             </div>
           ))}
         </div>
+        </>
+        )}
 
         {/* ---- Leaderboard ---- */}
+        {cat === "Leaderboard" && (
+        <>
         <div style={sectionHead} id="leaderboard" ref={lbRef}>
           <h2 style={sectionTitle}>Leaderboard</h2>
         </div>
@@ -978,6 +996,8 @@ export default function Home() {
             </div>
           ))}
         </div>
+        </>
+        )}
 
         {/* ---- Footer, Probly-style ---- */}
         <footer style={{ marginTop: 40, borderTop: `1px solid ${t.border}`, paddingTop: 20 }}>
@@ -990,14 +1010,14 @@ export default function Home() {
             </div>
             <div style={{ fontSize: 13, color: t.muted, lineHeight: 2 }}>
               <b style={{ color: t.text }}>Markets</b><br />
-              <button onClick={() => marketsRef.current?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>SOL Price</button><br />
-              <button onClick={() => liveRef.current?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Up or Down</button><br />
-              <button onClick={() => lbRef.current?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Leaderboard</button>
+              <button onClick={() => onCat("Trending")} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>SOL Price</button><br />
+              <button onClick={() => onCat("Live")} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Up or Down</button><br />
+              <button onClick={() => onCat("Leaderboard")} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Leaderboard</button>
             </div>
             <div style={{ fontSize: 13, color: t.muted, lineHeight: 2 }}>
               <b style={{ color: t.text }}>Resources</b><br />
-              <button onClick={() => document.getElementById("why-trust")?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>How it works</button><br />
-              <button onClick={() => document.getElementById("why-trust")?.scrollIntoView({ behavior: "smooth" })} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Keeper & Pyth</button><br />
+              <button onClick={() => onCat("Trending")} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>How it works</button><br />
+              <button onClick={() => onCat("Trending")} style={{ background: "transparent", border: "none", padding: 0, color: t.muted, fontSize: 13, cursor: "pointer" }}>Keeper & Pyth</button><br />
               <a href="https://github.com/agungvg/flashmarkets" target="_blank" rel="noreferrer" style={{ color: t.muted, textDecoration: "none" }}>GitHub</a>
             </div>
           </div>
