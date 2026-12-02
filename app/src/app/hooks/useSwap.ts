@@ -20,6 +20,7 @@ import { getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction 
 import { PmAmmClient } from "@pm-amm/sdk";
 import type { SwapDirection } from "@pm-amm/sdk";
 import { quoteSwap, minOutput } from "@/lib/pm-amm/pm-amm-helpers";
+import { withRpcRetry, isRateLimitError } from "@/lib/rpc-retry";
 import { PROGRAM_ID, MUSDC_MINT, RPC_URL } from "@/lib/constants";
 
 const PUBLIC_RPC = "https://api.devnet.solana.com";
@@ -91,7 +92,11 @@ export function useSwap() {
         // fees". Catch it here with a plain message instead (proven
         // 2026-12-02: the pm-AMM faucet's SOL reserve is empty, so a
         // freshly funded burner holds mUSDC but 0 SOL).
-        const solBal = await conn.getBalance(kp.publicKey);
+        // The read is retried on 429: the public devnet RPC rate-limits
+        // per IP and the page's own 15s poll already makes ~11 calls, so
+        // a trade's first read can 429 even when nothing is wrong (proven
+        // 2026-12-02: Lyso's $50 trade died on this getBalance with 429).
+        const solBal = await withRpcRetry(() => conn.getBalance(kp.publicKey));
         if (solBal < 0.005 * 1_000_000_000) {
           throw new Error(
             "Burner has no SOL for gas — tap Fund in the wallet panel first (it tops up SOL from the Solana devnet faucet).",
@@ -124,7 +129,7 @@ export function useSwap() {
           MUSDC_MINT,
         );
 
-        const freshMarket = await client.fetchMarket(marketPda);
+        const freshMarket = await withRpcRetry(() => client.fetchMarket(marketPda));
         if (!freshMarket) throw new Error("Market not found on-chain — it may have just settled; wait for the next one.");
         const quote = quoteSwap(freshMarket, direction, amountInRaw);
         const minOutRaw = minOutput(quote);
@@ -138,18 +143,20 @@ export function useSwap() {
         const noMint = client.noMint(marketPda);
         const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
         const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+        // One getMultipleAccounts call instead of two getAccountInfo calls
+        // (fewer RPC calls = fewer chances to trip the 429 limit).
+        const ataList = [userYesAta, userNoAta];
+        const ataMints = [yesMint, noMint];
+        const ataInfos = await withRpcRetry(() => conn.getMultipleAccounts(ataList));
         const ataIxs = [];
-        for (const [ata, mint] of [
-          [userYesAta, yesMint],
-          [userNoAta, noMint],
-        ] as const) {
-          if (!(await conn.getAccountInfo(ata))) {
+        for (const [i, ata] of ataList.entries()) {
+          if (!ataInfos[i]) {
             ataIxs.push(
               createAssociatedTokenAccountInstruction(
                 kp.publicKey,
                 ata,
                 kp.publicKey,
-                mint,
+                ataMints[i],
               ),
             );
           }
@@ -172,7 +179,7 @@ export function useSwap() {
           swapIx,
         );
 
-        const { blockhash } = await conn.getLatestBlockhash();
+        const { blockhash } = await withRpcRetry(() => conn.getLatestBlockhash());
         tx.recentBlockhash = blockhash;
         tx.feePayer = kp.publicKey;
 
@@ -183,8 +190,9 @@ export function useSwap() {
           preflightCommitment: "confirmed",
         });
 
-        // Wait for confirmation (HTTP polling, no WS)
-        await conn.confirmTransaction(signature, "confirmed");
+        // Wait for confirmation (HTTP polling, no WS). Retried on 429:
+        // re-polling a signature that is already sent is safe.
+        await withRpcRetry(() => conn.confirmTransaction(signature, "confirmed"), { attempts: 2 });
 
         const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
 
@@ -212,6 +220,9 @@ export function useSwap() {
         if (/SlippageExceeded|0x1777/i.test(raw)) {
           message =
             "Slippage exceeded — the price moved since the quote. Tap Trade again for a fresh price, or try a smaller amount.";
+        } else if (isRateLimitError(raw)) {
+          message =
+            "Devnet RPC is busy (rate limited) — wait a few seconds and tap Trade again.";
         } else if (/AccountNotInitialized|0xbc4/i.test(raw)) {
           message = "A token account is missing — tap Fund in the wallet panel first, then try again.";
         } else {

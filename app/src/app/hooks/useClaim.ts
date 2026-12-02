@@ -33,6 +33,7 @@ import {
   createAssociatedTokenAccountInstruction,
 } from "@solana/spl-token";
 import { PmAmmClient } from "@pm-amm/sdk";
+import { withRpcRetry, isRateLimitError } from "@/lib/rpc-retry";
 import { PROGRAM_ID, MUSDC_MINT } from "@/lib/constants";
 
 const PUBLIC_RPC = "https://api.devnet.solana.com";
@@ -110,30 +111,33 @@ export function useClaim() {
 
     // mUSDC balance before, so the result can report what was actually paid.
     const userCollateralAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
-    const balBefore = await conn
-      .getTokenAccountBalance(userCollateralAta)
-      .then((b) => b.value.uiAmount ?? 0)
-      .catch(() => 0);
+    const balBefore = await withRpcRetry(() =>
+      conn
+        .getTokenAccountBalance(userCollateralAta)
+        .then((b) => b.value.uiAmount ?? 0)
+        .catch(() => 0),
+    );
 
     // Create any missing token accounts first (same as the swap: the
-    // claim ix does NOT auto-create them).
+    // claim ix does NOT auto-create them). One getMultipleAccounts call
+    // instead of three getAccountInfo calls (fewer RPC calls = fewer
+    // chances to trip the public devnet 429 limit).
     const yesMint = client.yesMint(marketPda);
     const noMint = client.noMint(marketPda);
     const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
     const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+    const ataList = [userYesAta, userNoAta, userCollateralAta];
+    const ataMints = [yesMint, noMint, MUSDC_MINT];
+    const ataInfos = await withRpcRetry(() => conn.getMultipleAccounts(ataList));
     const ataIxs = [];
-    for (const [ata, mint] of [
-      [userYesAta, yesMint],
-      [userNoAta, noMint],
-      [userCollateralAta, MUSDC_MINT],
-    ] as const) {
-      if (!(await conn.getAccountInfo(ata))) {
+    for (const [i, ata] of ataList.entries()) {
+      if (!ataInfos[i]) {
         ataIxs.push(
           createAssociatedTokenAccountInstruction(
             kp.publicKey,
             ata,
             kp.publicKey,
-            mint,
+            ataMints[i],
           ),
         );
       }
@@ -150,7 +154,7 @@ export function useClaim() {
       ...ataIxs,
       claimIx,
     );
-    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.recentBlockhash = (await withRpcRetry(() => conn.getLatestBlockhash())).blockhash;
     tx.feePayer = kp.publicKey;
     tx.partialSign(kp);
 
@@ -159,15 +163,18 @@ export function useClaim() {
       preflightCommitment: "confirmed",
     });
 
-    // Wait for confirmation (HTTP polling, no WS)
-    await conn.confirmTransaction(signature, "confirmed");
+    // Wait for confirmation (HTTP polling, no WS). Retried on 429:
+    // re-polling a signature that is already sent is safe.
+    await withRpcRetry(() => conn.confirmTransaction(signature, "confirmed"), { attempts: 2 });
 
     const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
 
-    const balAfter = await conn
-      .getTokenAccountBalance(userCollateralAta)
-      .then((b) => b.value.uiAmount ?? 0)
-      .catch(() => balBefore);
+    const balAfter = await withRpcRetry(() =>
+      conn
+        .getTokenAccountBalance(userCollateralAta)
+        .then((b) => b.value.uiAmount ?? 0)
+        .catch(() => balBefore),
+    );
 
     return {
       signature,
@@ -178,7 +185,9 @@ export function useClaim() {
   }, []);
 
   // The user's winning-side token balance for a market.
-  // null = no burner wallet (unknown); 0 = no winning shares (nothing to claim).
+  // null = no burner wallet (unknown) — or the read failed after retries,
+  // so the Claim button stays visible instead of hiding on a 429.
+  // 0 = no winning shares (nothing to claim).
   const winningBalance = useCallback(
     async (marketPda: PublicKey, winningSide: number): Promise<number | null> => {
       const kp = loadBurner();
@@ -188,10 +197,10 @@ export function useClaim() {
         const client = makeClient(conn, kp);
         const mint = winningSide === 1 ? client.yesMint(marketPda) : client.noMint(marketPda);
         const ata = getAssociatedTokenAddressSync(mint, kp.publicKey);
-        const bal = await conn.getTokenAccountBalance(ata);
+        const bal = await withRpcRetry(() => conn.getTokenAccountBalance(ata));
         return bal.value.uiAmount ?? 0;
       } catch {
-        return 0;
+        return null;
       }
     },
     [],
@@ -206,8 +215,14 @@ export function useClaim() {
         setResult(await claimOne(marketPda));
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
+        console.error("[useClaim] claim failed:", msg);
         const codeMatch = msg.match(/0x[0-9a-f]+/i);
-        setError({ message: msg, code: codeMatch ? codeMatch[0] : undefined });
+        const message = isRateLimitError(msg)
+          ? "Devnet RPC is busy (rate limited) — wait a few seconds and tap Claim again."
+          : msg.length > 200
+            ? msg.slice(0, 200) + "…"
+            : msg;
+        setError({ message, code: codeMatch ? codeMatch[0] : undefined });
       } finally {
         setPending(false);
       }
