@@ -31,9 +31,12 @@ const fmt = (n: number) => `$${n.toFixed(2)}`;
 export default function LivePricePanel({
   strike,
   light = false,
+  liq,
 }: {
   strike: number;
   light?: boolean;
+  /** Real pool liquidity (vault mUSDC balance) — never a hardcoded figure. */
+  liq?: string;
 }) {
   const t: Theme = light ? LIGHT : DARK;
   const [data, setData] = useState<Pt[] | null>(null);
@@ -135,7 +138,7 @@ export default function LivePricePanel({
         </div>
         <div>
           <p style={{ fontSize: 12, color: t.muted, margin: 0 }}>Volume</p>
-          <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>$1,240</p>
+          <p style={{ fontSize: 18, fontWeight: 700, margin: "2px 0 0" }}>{liq ?? "—"}</p>
         </div>
       </div>
 

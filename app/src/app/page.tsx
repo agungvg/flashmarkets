@@ -244,7 +244,7 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
         </div>
       </div>
 
-      <LivePricePanel strike={market.strike} light={t === LIGHT} />
+      <LivePricePanel strike={market.strike} light={t === LIGHT} liq={volumeUsd} />
 
       <div style={{ display: "flex", gap: 10, marginTop: 16 }} className="fm-pills">
         <button
@@ -312,15 +312,25 @@ function SettledMarketCard({
 }) {
   const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
   const won = market.winningSide === 1;
+  // The vault is drained when the keeper claims, so a settled market's
+  // vault balance is $0.00 — true, but it reads as a bug. Say "claimed".
+  const settledLiq =
+    market.vaultBalanceUsdc == null
+      ? "—"
+      : market.vaultBalanceUsdc > 0
+        ? `$${market.vaultBalanceUsdc.toFixed(2)}`
+        : "claimed";
+  // The on-chain name is "SOL > $72.51 @1796169785" — drop the raw unix ts.
+  const displayName = market.name.replace(/ @\d+$/, "");
   return (
     <div style={{ ...card, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }} className="fm-settled">
       <div style={{ ...{ display: "inline-block", fontSize: 11, fontWeight: 800, letterSpacing: "0.05em", padding: "3px 8px", borderRadius: 999 }, background: won ? t.greenTint : t.redTint, color: won ? t.greenText : t.redText, flexShrink: 0 }}>
         {won ? "YES WON" : "NO WON"}
       </div>
       <div style={{ flex: 1, minWidth: 200 }}>
-        <div style={{ fontSize: 15, fontWeight: 600 }}>{market.name}</div>
+        <div style={{ fontSize: 15, fontWeight: 600 }}>{displayName}</div>
         <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
-          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: ${market.vaultBalanceUsdc != null ? `$${market.vaultBalanceUsdc.toFixed(2)}` : "—"}
+          Strike ${market.strike.toFixed(2)} · Resolved ${market.resolvePrice?.toFixed(4) ?? "?"} · Pyth EMA · Liq: {settledLiq}
           {market.stalenessSecs !== undefined && ` · staleness ${market.stalenessSecs}s`}
         </div>
       </div>

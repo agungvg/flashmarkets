@@ -68,7 +68,11 @@ export interface LiveMarket {
 
 function bufferToName(arr: number[]): string {
   try {
-    return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(arr));
+    // The name field is a fixed 64-byte array, NUL-padded — strip trailing
+    // NULs or the UI shows trailing blank characters after the name.
+    return new TextDecoder("utf-8", { fatal: false })
+      .decode(new Uint8Array(arr))
+      .replace(/\0+$/, "");
   } catch {
     return String(arr);
   }
@@ -320,64 +324,68 @@ async function fetchSettledMarkets(
   if (chosen.length === 0) return [];
 
   const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
-  const results: LiveMarket[] = [];
 
-  // One RPC call per chosen market only (≤5), not per account on-chain.
-  for (const { pubkey } of chosen) {
-    let m: MarketAccount | null = null;
-    try {
-      m = await client.fetchMarket(pubkey);
-    } catch {
-      continue;
-    }
-    if (!m || !m.resolved) continue;
+  // One RPC call per chosen market only (≤5), not per account on-chain —
+  // run them in parallel so the settled list doesn't hold up the poll.
+  const results = (
+    await Promise.all(
+      chosen.map(async ({ pubkey }): Promise<LiveMarket | null> => {
+        let m: MarketAccount | null = null;
+        try {
+          m = await client.fetchMarket(pubkey);
+        } catch {
+          return null;
+        }
+        if (!m || !m.resolved) return null;
 
-    const endTs = m.endTs.toNumber();
-    const startTs = m.startTs.toNumber();
-    const lZero = Number(m.lZero);
-    const lEff = lZero * Math.sqrt(Math.max(endTs - nowSecs, 1));
-    const lLast = lZero * Math.sqrt(Math.max(endTs - m.lastAccrualTs.toNumber(), 1));
-    const scale = lLast > 0 ? lEff / lLast : 1;
-    const reserveYes = Number(m.reserveYes) * scale;
-    const reserveNo = Number(m.reserveNo) * scale;
+        const endTs = m.endTs.toNumber();
+        const startTs = m.startTs.toNumber();
+        const lZero = Number(m.lZero);
+        const lEff = lZero * Math.sqrt(Math.max(endTs - nowSecs, 1));
+        const lLast = lZero * Math.sqrt(Math.max(endTs - m.lastAccrualTs.toNumber(), 1));
+        const scale = lLast > 0 ? lEff / lLast : 1;
+        const reserveYes = Number(m.reserveYes) * scale;
+        const reserveNo = Number(m.reserveNo) * scale;
 
-    // Fetch resolution data from Pyth Hermes
-    let resolvePrice: number | undefined;
-    let resolveEma: number | undefined;
-    let stalenessSecs: number | undefined;
-    if (m.winningSide !== 0) {
-      const resData = await fetchResolutionData(endTs);
-      if (resData) {
-        resolvePrice = resData.resolvePrice;
-        resolveEma = resData.resolveEma;
-        stalenessSecs = resData.stalenessSecs;
-      }
-    }
+        // Fetch resolution data from Pyth Hermes
+        let resolvePrice: number | undefined;
+        let resolveEma: number | undefined;
+        let stalenessSecs: number | undefined;
+        if (m.winningSide !== 0) {
+          const resData = await fetchResolutionData(endTs);
+          if (resData) {
+            resolvePrice = resData.resolvePrice;
+            resolveEma = resData.resolveEma;
+            stalenessSecs = resData.stalenessSecs;
+          }
+        }
 
-    results.push({
-      marketPda: pubkey,
-      market: m,
-      name: bufferToName(m.name as unknown as number[]),
-      strike: extractStrike(bufferToName(m.name as unknown as number[])),
-      initialPriceBps: m.initialPriceBps,
-      startTs,
-      endTs,
-      countdownSecs: Math.max(endTs - nowSecs, 0),
-      expired: nowSecs >= endTs,
-      resolved: true,
-      winningSide: m.winningSide,
-      reserveYes,
-      reserveNo,
-      lEff,
-      totalLpShares: Number(m.totalLpShares),
-      // Real pool liquidity from the vault's mUSDC balance.
-      vaultBalanceUsdc: await fetchVaultBalance(conn, m.vault),
-      // Resolution data fetched from Pyth Hermes
-      resolvePrice,
-      resolveEma,
-      stalenessSecs,
-    });
-  }
+        return {
+          marketPda: pubkey,
+          market: m,
+          name: bufferToName(m.name as unknown as number[]),
+          strike: extractStrike(bufferToName(m.name as unknown as number[])),
+          initialPriceBps: m.initialPriceBps,
+          startTs,
+          endTs,
+          countdownSecs: Math.max(endTs - nowSecs, 0),
+          expired: nowSecs >= endTs,
+          resolved: true,
+          winningSide: m.winningSide,
+          reserveYes,
+          reserveNo,
+          lEff,
+          totalLpShares: Number(m.totalLpShares),
+          // Real pool liquidity from the vault's mUSDC balance.
+          vaultBalanceUsdc: await fetchVaultBalance(conn, m.vault),
+          // Resolution data fetched from Pyth Hermes
+          resolvePrice,
+          resolveEma,
+          stalenessSecs,
+        };
+      }),
+    )
+  ).filter((r): r is LiveMarket => r !== null);
 
   return results
     .sort((a, b) => b.endTs - a.endTs)
@@ -402,14 +410,19 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC) {
       // One getProgramAccounts call per poll, shared by both selectors.
       const conn = new Connection(rpcUrl, "confirmed");
       const accounts = await fetchMarketAccounts(rpcUrl);
-      const result = await fetchActiveMarketFromChain(accounts, conn);
-      const settledResult = await fetchSettledMarkets(accounts, conn, 5);
+      // Run both selectors in parallel and show the live market as soon as
+      // its fetch lands — the settled list (5 markets + Hermes reads) used
+      // to hold the featured card back ~20s, so the first paint stayed on
+      // WAITING long after a live market existed.
+      const activeP = fetchActiveMarketFromChain(accounts, conn);
+      const settledP = fetchSettledMarkets(accounts, conn, 5);
+      const result = await activeP;
       if (result) {
         setMarket(result.market);
       } else {
         setMarket(null);
       }
-      setSettled(settledResult);
+      setSettled(await settledP);
       pollMs.current = POLL_BASE_MS; // reset backoff on success
     } catch (e) {
       const msg = e instanceof Error ? e.message : "fetch error";
