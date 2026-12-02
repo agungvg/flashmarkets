@@ -36,8 +36,10 @@ export interface SwapResult {
   solscanUrl: string;
   marketPda: string;
   direction: SwapDirection;
-  amountIn: number; // human mUSDC
-  amountOut: number; // human tokens (YES or NO)
+  // Buy (usdcToYes/usdcToNo): amountIn = mUSDC paid, amountOut = shares.
+  // Sell (yesToUsdc/noToUsdc): amountIn = shares sold, amountOut = mUSDC.
+  amountIn: number;
+  amountOut: number;
   avgPrice: number;
   // False when the tx was sent but confirmation timed out — the tx
   // usually still lands (preflight already passed); the UI must say
@@ -48,6 +50,17 @@ export interface SwapResult {
 export interface SwapError {
   message: string;
   code?: string;
+}
+
+/** SPL token amount from raw account data: u64 LE at byte offset 64. */
+function parseTokenAmount(data: Buffer | Uint8Array | null | undefined): number {
+  if (!data || data.length < 72) return 0;
+  const view = new DataView(
+    (data as Uint8Array).buffer,
+    (data as Uint8Array).byteOffset,
+    (data as Uint8Array).byteLength,
+  );
+  return Number(view.getBigUint64(64, true)) / 1e6;
 }
 
 export function useSwap() {
@@ -262,5 +275,181 @@ export function useSwap() {
     [],
   );
 
-  return { execute, pending, phase, error, result, clearResult: () => setResult(null) };
+  /**
+   * Execute a SELL: shares back to mUSDC (yesToUsdc / noToUsdc).
+   * Same hand-rolled send path as the buy (never client.send.*), same
+   * parallel pre-send reads + fast confirm. Differences: the input is
+   * shares (the user must hold at least that many — checked from the
+   * share ATA balance before quoting), and the user's mUSDC ATA is
+   * created if missing (the program pays mUSDC out to it — a missing
+   * ATA would fail 0xbc4). The quote is the same quoteSwap the preview
+   * uses, so the "You receive" line never over-promises.
+   *
+   * @param marketPda     — the market to sell on (must be live)
+   * @param side          — "yes" | "no" (which shares to sell)
+   * @param sharesHuman   — shares to sell (e.g. 50.5)
+   */
+  const executeSell = useCallback(
+    async (
+      marketPda: PublicKey,
+      side: "yes" | "no",
+      sharesHuman: number,
+    ) => {
+      setPending(true);
+      setPhase("checking");
+      setError(null);
+      setResult(null);
+
+      try {
+        const storedRaw = localStorage.getItem("fm-burner");
+        if (!storedRaw) throw new Error("No burner wallet found — create one first");
+
+        let secretKey: number[];
+        try {
+          secretKey = JSON.parse(storedRaw).secretKey;
+        } catch {
+          throw new Error("Burner wallet is corrupted — remove and recreate it");
+        }
+        const kp = Keypair.fromSecretKey(Uint8Array.from(secretKey));
+
+        const conn = new Connection(PUBLIC_RPC, "confirmed");
+        const direction: SwapDirection =
+          side === "yes" ? "yesToUsdc" : "noToUsdc";
+        const amountInRaw = Math.floor(sharesHuman * 1_000_000);
+
+        const client = PmAmmClient.fromProvider(
+          {
+            connection: conn,
+            publicKey: kp.publicKey,
+            signTransaction: async <T extends Transaction>(tx: T) => {
+              if (tx instanceof Transaction) tx.partialSign(kp);
+              return tx;
+            },
+            signAllTransactions: async <T extends Transaction>(txs: T[]) =>
+              txs.map((tx) => {
+                if (tx instanceof Transaction) tx.partialSign(kp);
+                return tx;
+              }),
+          } as never,
+          PROGRAM_ID,
+          MUSDC_MINT,
+        );
+
+        const yesMint = client.yesMint(marketPda);
+        const noMint = client.noMint(marketPda);
+        const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
+        const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+        const userUsdcAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
+        const [solBal, freshMarket, ataInfos, { blockhash }] = await Promise.all([
+          withRpcRetry(() => conn.getBalance(kp.publicKey)),
+          withRpcRetry(() => client.fetchMarket(marketPda)),
+          withRpcRetry(() =>
+            conn.getMultipleAccountsInfo([userYesAta, userNoAta, userUsdcAta]),
+          ),
+          withRpcRetry(() => conn.getLatestBlockhash()),
+        ]);
+
+        if (solBal < 0.005 * 1_000_000_000) {
+          throw new Error(
+            "Burner has no SOL for gas — tap Fund in the wallet panel first (it tops up SOL from the Solana devnet faucet).",
+          );
+        }
+        if (!freshMarket) throw new Error("Market not found on-chain — it may have just settled; wait for the next one.");
+        // The user can only sell shares they hold — check the share ATA
+        // balance before quoting (a sell for more than held fails on-chain
+        // with a cryptic error; this says it plainly first).
+        const heldRaw = parseTokenAmount(ataInfos[side === "yes" ? 0 : 1]?.data as Buffer | undefined) * 1_000_000;
+        if (heldRaw < amountInRaw) {
+          throw new Error(
+            `You only hold ${(heldRaw / 1_000_000).toFixed(2)} ${side.toUpperCase()} shares in this market — sell that much or less.`,
+          );
+        }
+        const quote = quoteSwap(freshMarket, direction, amountInRaw);
+        const minOutRaw = minOutput(quote);
+
+        // Create whichever ATAs are missing (mUSDC ATA first-timers hit
+        // 0xbc4 without this — the program pays mUSDC out to it).
+        const ataMints = [yesMint, noMint, MUSDC_MINT];
+        const ataList = [userYesAta, userNoAta, userUsdcAta];
+        const ataIxs = [];
+        for (const [i, ata] of ataList.entries()) {
+          if (!ataInfos[i]) {
+            ataIxs.push(
+              createAssociatedTokenAccountInstruction(
+                kp.publicKey,
+                ata,
+                kp.publicKey,
+                ataMints[i],
+              ),
+            );
+          }
+        }
+
+        const swapIx = await client.ix.swap({
+          signer: kp.publicKey,
+          market: marketPda,
+          direction,
+          amountIn: amountInRaw,
+          minOutput: minOutRaw,
+        });
+
+        const tx = new Transaction().add(
+          ComputeBudgetProgram.setComputeUnitLimit({ units: 800_000 }),
+          ...ataIxs,
+          swapIx,
+        );
+
+        tx.recentBlockhash = blockhash;
+        tx.feePayer = kp.publicKey;
+
+        setPhase("sending");
+        tx.partialSign(kp);
+        const signature = await conn.sendRawTransaction(tx.serialize(), {
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+        });
+
+        setPhase("confirming");
+        const confirmStatus = await confirmSignatureFast(conn, signature);
+
+        const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
+        const amountOut = quote.out / 1_000_000;
+
+        setResult({
+          signature,
+          solscanUrl,
+          marketPda: marketPda.toBase58(),
+          direction,
+          amountIn: sharesHuman,
+          amountOut,
+          avgPrice: quote.avgPrice,
+          confirmed: confirmStatus === "confirmed",
+        });
+      } catch (e: unknown) {
+        const raw = e instanceof Error ? e.message : String(e);
+        console.error("[useSwap] sell failed:", raw);
+        const codeMatch = raw.match(/SlippageExceeded|AccountNotInitialized|InsufficientFunds|0x[0-9a-f]+/i);
+        const code = codeMatch ? codeMatch[0] : undefined;
+        let message: string;
+        if (/SlippageExceeded|0x1777/i.test(raw)) {
+          message =
+            "Slippage exceeded — the price moved since the quote. Tap Sell again for a fresh price, or try a smaller amount.";
+        } else if (isRateLimitError(raw)) {
+          message =
+            "Devnet RPC is busy (rate limited) — wait a few seconds and tap Sell again.";
+        } else if (/AccountNotInitialized|0xbc4/i.test(raw)) {
+          message = "A token account is missing — tap Fund in the wallet panel first, then try again.";
+        } else {
+          message = raw.length > 200 ? raw.slice(0, 200) + "…" : raw;
+        }
+        setError({ message, code });
+      } finally {
+        setPending(false);
+        setPhase(null);
+      }
+    },
+    [],
+  );
+
+  return { execute, executeSell, pending, phase, error, result, clearResult: () => setResult(null) };
 }

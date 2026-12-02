@@ -217,10 +217,18 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
   const countdown = Math.max(market.endTs - nowSecs, 0);
   const mins = Math.floor(countdown / 60);
   const secs = countdown % 60;
-  const countdownStr = market.expired ? "EXPIRED" : `${mins}:${secs.toString().padStart(2, "0")}`;
-  const statusChip = market.resolved ? "RESOLVED" : market.expired ? "EXPIRED" : "LIVE";
-  const statusColor = market.resolved ? (market.winningSide === 1 ? t.greenText : t.redText) : market.expired ? t.muted : t.redText;
-  const statusBg = market.resolved ? (market.winningSide === 1 ? t.greenTint : t.redTint) : market.expired ? "rgba(100,100,100,0.16)" : "rgba(229,72,77,0.16)";
+  // An expired-but-unresolved market is normally resolved by the keeper
+  // within ~a minute — show SETTLING + time since close, not a scary
+  // EXPIRED (Lyso 2026-12-02: "Kok expired windows y" — the keeper had
+  // died in a VM replacement, so the card sat on EXPIRED with no live
+  // market behind it). The elapsed time makes a stalled resolve visible.
+  const elapsedSecs = market.expired ? Math.max(nowSecs - market.endTs, 0) : 0;
+  const elapsedMins = Math.floor(elapsedSecs / 60);
+  const elapsedRem = elapsedSecs % 60;
+  const countdownStr = market.expired ? `+${elapsedMins}:${elapsedRem.toString().padStart(2, "0")}` : `${mins}:${secs.toString().padStart(2, "0")}`;
+  const statusChip = market.resolved ? "RESOLVED" : market.expired ? "SETTLING" : "LIVE";
+  const statusColor = market.resolved ? (market.winningSide === 1 ? t.greenText : t.redText) : market.expired ? t.gold : t.redText;
+  const statusBg = market.resolved ? (market.winningSide === 1 ? t.greenTint : t.redTint) : market.expired ? "rgba(245,179,1,0.14)" : "rgba(229,72,77,0.16)";
 
   // Real pool liquidity = the vault's mUSDC balance (see useLiveMarket).
   // totalLpShares is in AMM-internal share units; /1e6 gave $140 quadrillion.
@@ -230,7 +238,7 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
     <section ref={ref} style={card} className="fm-card">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
         <div>
-          <span style={{ ...chip, background: statusBg, color: statusChip === "LIVE" ? t.redText : statusChip === "RESOLVED" ? (market.winningSide === 1 ? t.greenText : t.redText) : t.muted }}>{statusChip}</span>{" "}
+          <span style={{ ...chip, background: statusBg, color: statusChip === "LIVE" ? t.redText : statusChip === "RESOLVED" ? (market.winningSide === 1 ? t.greenText : t.redText) : t.gold }}>{statusChip}</span>{" "}
           <span style={{ ...chip, background: "rgba(138,82,255,0.16)", color: t.purpleLight }}>⚡ NEW</span>{" "}
           <span style={{ ...chip, background: "rgba(245,179,1,0.14)", color: t.gold }}>ON-CHAIN</span>
           <h2 style={{ fontSize: 21, margin: "10px 0 0", lineHeight: 1.3 }}>
@@ -242,7 +250,7 @@ const LiveMarketCard = React.forwardRef<HTMLDivElement, {
         </div>
         <div style={{ textAlign: "right", flexShrink: 0 }}>
           <div style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: "tabular-nums", color: market.expired ? t.muted : t.text }}>{countdownStr}</div>
-          <div style={{ fontSize: 12, color: t.muted }}>{market.expired ? "window ended" : "left in this window"}</div>
+          <div style={{ fontSize: 12, color: t.muted }}>{market.expired ? "since window closed — resolving…" : "left in this window"}</div>
         </div>
       </div>
 
@@ -504,7 +512,7 @@ export default function Home() {
   const pageNums: number[] = [];
   for (let p = pageWinStart; p <= pageWinEnd; p++) pageNums.push(p);
   const { yesPrice, loading: oddsLoading } = useMarketOdds(liveMarket);
-  const { execute: executeSwap, pending: swapPending, phase: swapPhase, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
+  const { execute: executeSwap, executeSell, pending: swapPending, phase: swapPhase, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
   const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult, winningBalance, claimAll: executeClaimAll, claimAllPending, claimAllProgress, claimAllResult } = useClaim();
 
   // Preview from the SAME quote the execution uses (quoteSwap on the AMM
@@ -540,6 +548,29 @@ export default function Home() {
   // payout, never the profit or the loss).
   const profit = shares - amount;
 
+  // ---- Sell mode (Lyso 2026-12-02: "langsung geser sell pun sama" — he
+  // tried to sell and there was no sell at all, only Buy). The sell quote
+  // uses the same quoteSwap the buy preview uses (yesToUsdc / noToUsdc,
+  // 2% fee on the mUSDC leg), and the holdings come from the Positions
+  // hook — the panel never lets him sell more than he holds.
+  const [tradeMode, setTradeMode] = useState<"buy" | "sell">("buy");
+  const [sellShares, setSellShares] = useState(0);
+  const liveYesShares = positions.find((p) => p.isLive && p.side === "yes")?.shares ?? 0;
+  const liveNoShares = positions.find((p) => p.isLive && p.side === "no")?.shares ?? 0;
+  const heldShares = side === "yes" ? liveYesShares : liveNoShares;
+  let sellQuote: { out: number; fee: number; avgPrice: number } | null = null;
+  if (tradeMode === "sell" && liveMarket && sellShares > 0) {
+    try {
+      sellQuote = quoteSwap(
+        liveMarket.market,
+        side === "yes" ? "yesToUsdc" : "noToUsdc",
+        Math.floor(sellShares * 1_000_000),
+      );
+    } catch {
+      // market resolved/expired mid-render: no quote, button stays disabled
+    }
+  }
+
   const scrollToTrade = () => tradeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   const pickSide = (s: "yes" | "no") => {
     setSide(s);
@@ -553,14 +584,22 @@ export default function Home() {
     if (!liveMarket) return;
     await executeSwap(liveMarket.marketPda, side, amount);
   };
+  const handleSell = async () => {
+    if (!liveMarket) return;
+    await executeSell(liveMarket.marketPda, side, sellShares);
+  };
 
   // After a trade lands, refresh the feed immediately so the preview and
   // odds show the post-trade price instead of the pre-trade snapshot for
   // up to 15s (the stale preview is what made the next trade's quote
-  // look right while the on-chain price had already moved).
+  // look right while the on-chain price had already moved). Positions
+  // refresh too, so a buy/sell shows up in the Positions tab right away.
   useEffect(() => {
-    if (swapResult) refreshMarket();
-  }, [swapResult, refreshMarket]);
+    if (swapResult) {
+      refreshMarket();
+      refreshPositions();
+    }
+  }, [swapResult, refreshMarket, refreshPositions]);
 
   // Handle claim execution
   const handleClaim = async (marketPda: PublicKey) => {
@@ -701,16 +740,16 @@ export default function Home() {
           <nav style={catNav} className="fm-catnav" ref={navRef}>
             {cats.map((c) => (
               <button key={c} onClick={() => onCat(c)} style={catBtn(cat === c)}>
-                {c === "Watchlist" ? "🔖 Watchlist" : c === "Live" ? <><span style={{ color: "#e5484d" }}>●</span> Live <span style={{ color: "#e5484d" }}>1</span></> : c}
+                {c === "Watchlist" ? "🔖 Watchlist" : c === "Live" ? <><span style={{ color: liveMarket && !liveMarket.expired && !liveMarket.resolved ? "#e5484d" : t.muted }}>●</span> Live{liveMarket && !liveMarket.expired && !liveMarket.resolved ? <span style={{ color: "#e5484d" }}> 1</span> : ""}</> : c}
               </button>
             ))}
             <button onClick={() => navRef.current?.scrollBy({ left: 200, behavior: "smooth" })} style={{ background: "transparent", border: "none", color: t.muted, fontSize: 16, cursor: "pointer", marginLeft: "auto", padding: "0 4px" }} aria-label="Scroll categories">›</button>
           </nav>
         </header>
 
-        {/* ---- Recent trades ticker ---- */}
+        {/* ---- Recent trades ticker (DEMO values — hardcoded placeholders, not on-chain trades) ---- */}
         <div style={ticker} className="fm-ticker">
-          <span>Recent trades</span>
+          <span>Recent trades · DEMO</span>
           <span>Bought <b style={{ color: t.greenText }}>Yes $25</b> on SOL Up or Down · 5 min — 2m ago</span>
           <span>Bought <b style={{ color: t.redText }}>No $50</b> on SOL above $73.42 — 6m ago</span>
           <span>Bought <b style={{ color: t.greenText }}>Yes $10</b> on SOL above $73.60 — 11m ago</span>
@@ -747,10 +786,16 @@ export default function Home() {
             <p style={{ margin: "0 0 14px", fontSize: 13, color: t.muted }}>
               {liveMarket ? `SOL Up or Down · 5 min · ${liveMarket.marketPda.toBase58().slice(0, 8)}…` : "SOL Up or Down · 5 min · no live market"}
             </p>
-            <div style={{ display: "flex", background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: 4 }}>
-              <button onClick={() => setSide("yes")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "yes" ? t.greenTint : "transparent", color: side === "yes" ? t.greenText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>↗ Buy Yes</button>
-              <button onClick={() => setSide("no")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "no" ? t.redTint : "transparent", color: side === "no" ? t.redText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>↘ Buy No</button>
+            <div style={{ display: "flex", background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: 4, marginBottom: 10 }}>
+              <button onClick={() => setTradeMode("buy")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: tradeMode === "buy" ? PURPLE : "transparent", color: tradeMode === "buy" ? "#fff" : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Buy</button>
+              <button onClick={() => setTradeMode("sell")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: tradeMode === "sell" ? PURPLE : "transparent", color: tradeMode === "sell" ? "#fff" : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>Sell</button>
             </div>
+            <div style={{ display: "flex", background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: 4 }}>
+              <button onClick={() => setSide("yes")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "yes" ? t.greenTint : "transparent", color: side === "yes" ? t.greenText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{tradeMode === "buy" ? "↗ Buy Yes" : "↗ Sell YES"}</button>
+              <button onClick={() => setSide("no")} style={{ flex: 1, padding: "9px 0", borderRadius: 999, border: "none", background: side === "no" ? t.redTint : "transparent", color: side === "no" ? t.redText : t.muted, fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{tradeMode === "buy" ? "↘ Buy No" : "↘ Sell NO"}</button>
+            </div>
+            {tradeMode === "buy" ? (
+            <>
             <p style={{ fontSize: 13, color: t.muted, margin: "16px 0 6px" }}>Amount (mUSDC)</p>
             <div style={{ display: "flex", alignItems: "center", gap: 8, background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: "12px 16px" }}>
               <input
@@ -785,24 +830,66 @@ export default function Home() {
                 <span style={{ color: t.muted }}>Lost if {side === "yes" ? "NO" : "YES"} wins</span><b style={{ color: t.redText }}>−${amount.toFixed(2)}</b>
               </div>
             </div>
+            </>
+            ) : (
+            <>
+            <p style={{ fontSize: 13, color: t.muted, margin: "16px 0 6px" }}>You hold: <b style={{ color: t.text }}>{heldShares.toFixed(2)} {side.toUpperCase()} shares</b> in this market</p>
+            <p style={{ fontSize: 13, color: t.muted, margin: "0 0 6px" }}>Shares to sell</p>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, background: t.inputBg, border: `1px solid ${t.border}`, borderRadius: 999, padding: "12px 16px" }}>
+              <input
+                type="number"
+                min={0}
+                step="any"
+                value={sellShares}
+                onChange={(e) => setSellShares(Math.max(0, Number(e.target.value) || 0))}
+                aria-label="Shares to sell"
+                style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none", color: t.text, fontSize: 18, fontWeight: 700 }}
+              />
+              <span style={{ color: t.muted, fontSize: 13 }}>shares</span>
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              {[["25%", 0.25], ["50%", 0.5], ["MAX", 1]].map(([label, frac]) => (
+                <button key={label as string} onClick={() => setSellShares(Math.floor(heldShares * (frac as number) * 10000) / 10000)} style={{ flex: 1, padding: "8px 0", borderRadius: 999, border: `1px solid ${t.border}`, background: t.card, color: t.text, fontSize: 13, fontWeight: 700, cursor: "pointer" }}>{label}</button>
+              ))}
+            </div>
+            {heldShares === 0 ? (
+              <p style={{ marginTop: 12, fontSize: 13, color: t.muted }}>You hold no {side.toUpperCase()} shares in this market — buy first, then sell.</p>
+            ) : sellQuote ? (
+              <div style={{ marginTop: 16, fontSize: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
+                  <span style={{ color: t.muted }}>You receive 💰</span><b style={{ color: t.greenText }}>${(sellQuote.out / 1_000_000).toFixed(2)} mUSDC</b>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
+                  <span style={{ color: t.muted }}>Avg. price</span><b>{Math.round(sellQuote.avgPrice * 100)}¢/share</b>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0" }}>
+                  <span style={{ color: t.muted }}>Fee (2%)</span><b>−${(sellQuote.fee / 1_000_000).toFixed(2)}</b>
+                </div>
+              </div>
+            ) : null}
+            {sellShares > heldShares && heldShares > 0 && (
+              <p style={{ marginTop: 10, fontSize: 12, color: t.redText }}>You only hold {heldShares.toFixed(2)} {side.toUpperCase()} shares — sell that much or less.</p>
+            )}
+            </>
+            )}
             <button
-              onClick={handleTrade}
-              disabled={swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired}
+              onClick={tradeMode === "buy" ? handleTrade : handleSell}
+              disabled={swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired || (tradeMode === "sell" && (sellShares <= 0 || sellShares > heldShares))}
               style={{
                 width: "100%",
                 marginTop: 14,
                 padding: "13px 0",
                 borderRadius: 999,
                 border: "none",
-                background: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired ? t.muted : PURPLE,
+                background: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired || (tradeMode === "sell" && (sellShares <= 0 || sellShares > heldShares)) ? t.muted : PURPLE,
                 color: "#fff",
                 fontSize: 15,
                 fontWeight: 800,
-                cursor: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired ? "not-allowed" : "pointer",
+                cursor: swapPending || !liveMarket || liveMarket.resolved || liveMarket.expired || (tradeMode === "sell" && (sellShares <= 0 || sellShares > heldShares)) ? "not-allowed" : "pointer",
                 opacity: swapPending ? 0.7 : 1,
               }}
             >
-              {swapPending ? (swapPhase === "checking" ? "Checking price…" : swapPhase === "sending" ? "Sending…" : swapPhase === "confirming" ? "Confirming…" : "Swapping…") : liveMarket?.resolved ? "Resolved" : liveMarket?.expired ? "Expired" : "Trade"}
+              {swapPending ? (swapPhase === "checking" ? "Checking price…" : swapPhase === "sending" ? "Sending…" : swapPhase === "confirming" ? "Confirming…" : "Swapping…") : liveMarket?.resolved ? "Resolved" : liveMarket?.expired ? "Expired" : tradeMode === "buy" ? "Trade" : `Sell ${side.toUpperCase()}`}
             </button>
             {swapError && (
               <p style={{ marginTop: 10, fontSize: 12, color: t.redText }}>
@@ -815,8 +902,14 @@ export default function Home() {
                   <>
                     <div><b>✅ Swap confirmed!</b></div>
                     <div>Tx: <a href={swapResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{swapResult.signature.slice(0, 12)}…{swapResult.signature.slice(-8)}</a></div>
-                    <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
-                    <div>If {swapResult.direction === "usdcToYes" ? "YES" : "NO"} wins: +${Math.max(0, swapResult.amountOut - swapResult.amountIn).toFixed(2)} profit · if {swapResult.direction === "usdcToYes" ? "NO" : "YES"} wins: −${swapResult.amountIn.toFixed(2)}</div>
+                    {(swapResult.direction === "yesToUsdc" || swapResult.direction === "noToUsdc") ? (
+                      <div>Sold {swapResult.amountIn.toFixed(2)} {swapResult.direction === "yesToUsdc" ? "YES" : "NO"} shares for ${swapResult.amountOut.toFixed(2)} mUSDC @ {Math.round(swapResult.avgPrice * 100)}¢/share avg</div>
+                    ) : (
+                      <>
+                        <div>Got {swapResult.amountOut.toFixed(4)} {swapResult.direction === "usdcToYes" ? "YES" : "NO"} shares @ {swapResult.amountOut > 0 ? Math.round((swapResult.amountIn / swapResult.amountOut) * 100) : 0}¢/share avg</div>
+                        <div>If {swapResult.direction === "usdcToYes" ? "YES" : "NO"} wins: +${Math.max(0, swapResult.amountOut - swapResult.amountIn).toFixed(2)} profit · if {swapResult.direction === "usdcToYes" ? "NO" : "YES"} wins: −${swapResult.amountIn.toFixed(2)}</div>
+                      </>
+                    )}
                   </>
                 ) : (
                   <>
