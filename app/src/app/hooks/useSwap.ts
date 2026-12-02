@@ -78,6 +78,18 @@ export function useSwap() {
         // 2. Set up connection + client
         const conn = new Connection(PUBLIC_RPC, "confirmed");
 
+        // 2b. Gas check — a burner with ~0 SOL fails the swap simulation
+        // with the cryptic "This account may not be used to pay transaction
+        // fees". Catch it here with a plain message instead (proven
+        // 2026-12-02: the pm-AMM faucet's SOL reserve is empty, so a
+        // freshly funded burner holds mUSDC but 0 SOL).
+        const solBal = await conn.getBalance(kp.publicKey);
+        if (solBal < 0.005 * 1_000_000_000) {
+          throw new Error(
+            "Burner has no SOL for gas — tap Fund in the wallet panel first (it tops up SOL from the Solana devnet faucet).",
+          );
+        }
+
         // 3. Determine swap direction and amount in raw 6dp units
         const direction: SwapDirection =
           side === "yes" ? "usdcToYes" : "usdcToNo";

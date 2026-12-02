@@ -109,7 +109,13 @@ export default function WalletPanel({
     if (!stored) return;
     setFunding(true);
     setMsg("");
+    const notes: string[] = [];
     try {
+      // Leg 1: pm-AMM faucet for mUSDC. NOTE (2026-12-02): its SOL reserve
+      // is currently empty — it answers {"sol":0,"solSkipped":"reserve"},
+      // so a fresh burner gets mUSDC but 0 SOL and every trade then fails
+      // with "may not be used to pay transaction fees". Never claim SOL
+      // from this leg; read what it actually gave.
       const res = await fetch(FAUCET_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -117,17 +123,29 @@ export default function WalletPanel({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setMsg(
+        notes.push(
           res.status === 429
-            ? "Faucet: already claimed this hour — try again later."
-            : `Faucet ${res.status}: ${body.error || "failed"}`,
+            ? "mUSDC faucet: already claimed this hour."
+            : `mUSDC faucet ${res.status}: ${body.error || "failed"}.`,
         );
       } else {
-        setMsg("Faucet funded: +1,000 mUSDC + 0.2 SOL (devnet). Refreshing balances…");
-        await fetchBalances(stored.publicKey);
+        const solFromFaucet = typeof body.sol === "number" ? body.sol : 0;
+        notes.push(
+          `+${body.amount ?? 1000} mUSDC${solFromFaucet > 0 ? ` + ${solFromFaucet} SOL` : ""}.`,
+        );
       }
+      // Leg 2: SOL. The RPC airdrop is CLOSED on devnet (410 Gone —
+      // "The RPC faucet is closed on this cluster"), and the web faucet
+      // needs a captcha, so no code can pull SOL silently. Instead the
+      // panel shows a "Get 1 SOL" button that opens faucet.solana.com
+      // with this wallet + amount prefilled — one captcha tap, 1 SOL.
+      notes.push(
+        "SOL: the pm-AMM faucet's SOL reserve is empty — tap 'Get 1 SOL' below (address prefilled, one captcha).",
+      );
+      setMsg(`${notes.join(" ")} Refreshing balances…`);
+      await fetchBalances(stored.publicKey);
     } catch (e) {
-      setMsg(`Faucet failed: ${e instanceof Error ? e.message : "network error"}`);
+      setMsg(`Fund failed: ${e instanceof Error ? e.message : "network error"}`);
     } finally {
       setFunding(false);
     }
@@ -286,6 +304,16 @@ export default function WalletPanel({
                 Remove wallet
               </button>
             </div>
+            {(sol === null || sol < 0.005) && (
+              <a
+                href={`https://faucet.solana.com/?walletAddress=${stored.publicKey}&amount=1&cluster=devnet`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ display: "block", textAlign: "center", marginTop: 8, padding: "11px 0", borderRadius: 999, background: PURPLE, color: "#fff", fontSize: 14, fontWeight: 800, textDecoration: "none" }}
+              >
+                ⚡ Get 1 SOL — Solana faucet (address prefilled)
+              </a>
+            )}
           </>
         )}
 
