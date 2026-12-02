@@ -1,5 +1,5 @@
 /**
- * useClaim — claim winnings for a resolved market from the browser's burner wallet.
+ * useClaim — claim winnings for resolved markets from the browser's burner wallet.
  * The burner wallet holds YES/NO tokens from a trade; when the market resolves
  * YES, the holder's YES tokens are worth 1 mUSDC each via claimWinnings.
  *
@@ -12,6 +12,12 @@
  * shown — while the exact same ix simulates clean on-chain:
  * "Settled: 133090049 USDC paid"). Never route a browser write through
  * client.send.* again.
+ *
+ * winningBalance(marketPda, winningSide) reads the user's winning-side
+ * token balance — the Claim button only shows when it is > 0, so after a
+ * claim (which burns the shares) the button disappears on the next check.
+ * claimAll(markets) claims every market with a positive winning balance,
+ * one tx at a time, and reports claimed / total / failed.
  */
 "use client";
 import { useCallback, useState } from "react";
@@ -43,123 +49,224 @@ export interface ClaimError {
   code?: string;
 }
 
+export interface ClaimAllResult {
+  claimed: number;
+  totalUsdc: number;
+  skipped: number;
+  failed: { pda: string; message: string }[];
+}
+
+export interface ClaimAllProgress {
+  done: number;
+  total: number;
+}
+
+function loadBurner(): Keypair | null {
+  try {
+    const storedRaw = localStorage.getItem("fm-burner");
+    if (!storedRaw) return null;
+    const secretKey: number[] = JSON.parse(storedRaw).secretKey;
+    return Keypair.fromSecretKey(Uint8Array.from(secretKey));
+  } catch {
+    return null;
+  }
+}
+
+function makeClient(conn: Connection, kp: Keypair) {
+  return PmAmmClient.fromProvider(
+    {
+      connection: conn,
+      publicKey: kp.publicKey,
+      signTransaction: async <T extends Transaction>(tx: T) => {
+        if (tx instanceof Transaction) tx.partialSign(kp);
+        return tx;
+      },
+      signAllTransactions: async <T extends Transaction>(txs: T[]) =>
+        txs.map((tx) => {
+          if (tx instanceof Transaction) tx.partialSign(kp);
+          return tx;
+        }),
+    } as never,
+    PROGRAM_ID,
+    MUSDC_MINT,
+  );
+}
+
 export function useClaim() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<ClaimError | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
+  const [claimAllPending, setClaimAllPending] = useState(false);
+  const [claimAllProgress, setClaimAllProgress] = useState<ClaimAllProgress>({ done: 0, total: 0 });
+  const [claimAllResult, setClaimAllResult] = useState<ClaimAllResult | null>(null);
 
-  const execute = useCallback(async (marketPda: PublicKey) => {
-    setPending(true);
-    setError(null);
-    setResult(null);
+  // One claim, end to end. Throws on failure; returns the receipt.
+  const claimOne = useCallback(async (marketPda: PublicKey): Promise<ClaimResult> => {
+    const kp = loadBurner();
+    if (!kp) throw new Error("No burner wallet found — create one first");
 
-    try {
-      const storedRaw = localStorage.getItem("fm-burner");
-      if (!storedRaw) throw new Error("No burner wallet found — create one first");
+    const conn = new Connection(PUBLIC_RPC, "confirmed");
+    const client = makeClient(conn, kp);
 
-      let secretKey: number[];
-      try {
-        secretKey = JSON.parse(storedRaw).secretKey;
-      } catch {
-        throw new Error("Burner wallet is corrupted — remove and recreate it");
+    // mUSDC balance before, so the result can report what was actually paid.
+    const userCollateralAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
+    const balBefore = await conn
+      .getTokenAccountBalance(userCollateralAta)
+      .then((b) => b.value.uiAmount ?? 0)
+      .catch(() => 0);
+
+    // Create any missing token accounts first (same as the swap: the
+    // claim ix does NOT auto-create them).
+    const yesMint = client.yesMint(marketPda);
+    const noMint = client.noMint(marketPda);
+    const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
+    const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
+    const ataIxs = [];
+    for (const [ata, mint] of [
+      [userYesAta, yesMint],
+      [userNoAta, noMint],
+      [userCollateralAta, MUSDC_MINT],
+    ] as const) {
+      if (!(await conn.getAccountInfo(ata))) {
+        ataIxs.push(
+          createAssociatedTokenAccountInstruction(
+            kp.publicKey,
+            ata,
+            kp.publicKey,
+            mint,
+          ),
+        );
       }
-      const kp = Keypair.fromSecretKey(Uint8Array.from(secretKey));
-
-      const conn = new Connection(PUBLIC_RPC, "confirmed");
-
-      const client = PmAmmClient.fromProvider(
-        {
-          connection: conn,
-          publicKey: kp.publicKey,
-          signTransaction: async <T extends Transaction>(tx: T) => {
-            if (tx instanceof Transaction) tx.partialSign(kp);
-            return tx;
-          },
-          signAllTransactions: async <T extends Transaction>(txs: T[]) =>
-            txs.map((tx) => {
-              if (tx instanceof Transaction) tx.partialSign(kp);
-              return tx;
-            }),
-        } as never,
-        PROGRAM_ID,
-        MUSDC_MINT,
-      );
-
-      // mUSDC balance before, so the result can report what was actually paid.
-      const userCollateralAta = getAssociatedTokenAddressSync(MUSDC_MINT, kp.publicKey);
-      const balBefore = await conn
-        .getTokenAccountBalance(userCollateralAta)
-        .then((b) => b.value.uiAmount ?? 0)
-        .catch(() => 0);
-
-      // Create any missing token accounts first (same as the swap: the
-      // claim ix does NOT auto-create them).
-      const yesMint = client.yesMint(marketPda);
-      const noMint = client.noMint(marketPda);
-      const userYesAta = getAssociatedTokenAddressSync(yesMint, kp.publicKey);
-      const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
-      const ataIxs = [];
-      for (const [ata, mint] of [
-        [userYesAta, yesMint],
-        [userNoAta, noMint],
-        [userCollateralAta, MUSDC_MINT],
-      ] as const) {
-        if (!(await conn.getAccountInfo(ata))) {
-          ataIxs.push(
-            createAssociatedTokenAccountInstruction(
-              kp.publicKey,
-              ata,
-              kp.publicKey,
-              mint,
-            ),
-          );
-        }
-      }
-
-      const claimIx = await client.ix.claimWinnings({
-        signer: kp.publicKey,
-        market: marketPda,
-        collateralMint: MUSDC_MINT,
-      });
-
-      const tx = new Transaction().add(
-        ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
-        ...ataIxs,
-        claimIx,
-      );
-      tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
-      tx.feePayer = kp.publicKey;
-      tx.partialSign(kp);
-
-      const signature = await conn.sendRawTransaction(tx.serialize(), {
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
-      });
-
-      // Wait for confirmation (HTTP polling, no WS)
-      await conn.confirmTransaction(signature, "confirmed");
-
-      const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
-
-      const balAfter = await conn
-        .getTokenAccountBalance(userCollateralAta)
-        .then((b) => b.value.uiAmount ?? 0)
-        .catch(() => balBefore);
-
-      setResult({
-        signature,
-        solscanUrl,
-        marketPda: marketPda.toBase58(),
-        amountUsdc: Math.max(0, balAfter - balBefore),
-      });
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const codeMatch = msg.match(/0x[0-9a-f]+/i);
-      setError({ message: msg, code: codeMatch ? codeMatch[0] : undefined });
-    } finally {
-      setPending(false);
     }
+
+    const claimIx = await client.ix.claimWinnings({
+      signer: kp.publicKey,
+      market: marketPda,
+      collateralMint: MUSDC_MINT,
+    });
+
+    const tx = new Transaction().add(
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+      ...ataIxs,
+      claimIx,
+    );
+    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.feePayer = kp.publicKey;
+    tx.partialSign(kp);
+
+    const signature = await conn.sendRawTransaction(tx.serialize(), {
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+    });
+
+    // Wait for confirmation (HTTP polling, no WS)
+    await conn.confirmTransaction(signature, "confirmed");
+
+    const solscanUrl = `https://solscan.io/tx/${signature}?cluster=devnet`;
+
+    const balAfter = await conn
+      .getTokenAccountBalance(userCollateralAta)
+      .then((b) => b.value.uiAmount ?? 0)
+      .catch(() => balBefore);
+
+    return {
+      signature,
+      solscanUrl,
+      marketPda: marketPda.toBase58(),
+      amountUsdc: Math.max(0, balAfter - balBefore),
+    };
   }, []);
 
-  return { execute, pending, error, result, clearResult: () => setResult(null) };
+  // The user's winning-side token balance for a market.
+  // null = no burner wallet (unknown); 0 = no winning shares (nothing to claim).
+  const winningBalance = useCallback(
+    async (marketPda: PublicKey, winningSide: number): Promise<number | null> => {
+      const kp = loadBurner();
+      if (!kp) return null;
+      try {
+        const conn = new Connection(PUBLIC_RPC, "confirmed");
+        const client = makeClient(conn, kp);
+        const mint = winningSide === 1 ? client.yesMint(marketPda) : client.noMint(marketPda);
+        const ata = getAssociatedTokenAddressSync(mint, kp.publicKey);
+        const bal = await conn.getTokenAccountBalance(ata);
+        return bal.value.uiAmount ?? 0;
+      } catch {
+        return 0;
+      }
+    },
+    [],
+  );
+
+  const execute = useCallback(
+    async (marketPda: PublicKey) => {
+      setPending(true);
+      setError(null);
+      setResult(null);
+      try {
+        setResult(await claimOne(marketPda));
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const codeMatch = msg.match(/0x[0-9a-f]+/i);
+        setError({ message: msg, code: codeMatch ? codeMatch[0] : undefined });
+      } finally {
+        setPending(false);
+      }
+    },
+    [claimOne],
+  );
+
+  // Claim every market with a positive winning balance, one tx at a time.
+  // Markets with no winning shares are skipped; one market's failure does
+  // not abort the rest.
+  const claimAll = useCallback(
+    async (markets: { marketPda: PublicKey; winningSide: number }[]) => {
+      setClaimAllPending(true);
+      setClaimAllResult(null);
+      setClaimAllProgress({ done: 0, total: markets.length });
+      const out: ClaimAllResult = { claimed: 0, totalUsdc: 0, skipped: 0, failed: [] };
+      if (!loadBurner()) {
+        out.failed = markets.map((m) => ({
+          pda: m.marketPda.toBase58(),
+          message: "No burner wallet found — create one first",
+        }));
+        setClaimAllResult(out);
+        setClaimAllPending(false);
+        return;
+      }
+      for (const [i, m] of markets.entries()) {
+        try {
+          const bal = await winningBalance(m.marketPda, m.winningSide);
+          if (bal === null || bal <= 0) {
+            out.skipped++;
+          } else {
+            const r = await claimOne(m.marketPda);
+            out.claimed++;
+            out.totalUsdc += r.amountUsdc;
+          }
+        } catch (e: unknown) {
+          out.failed.push({
+            pda: m.marketPda.toBase58(),
+            message: e instanceof Error ? e.message : String(e),
+          });
+        }
+        setClaimAllProgress({ done: i + 1, total: markets.length });
+      }
+      setClaimAllResult(out);
+      setClaimAllPending(false);
+    },
+    [claimOne, winningBalance],
+  );
+
+  return {
+    execute,
+    pending,
+    error,
+    result,
+    clearResult: () => setResult(null),
+    winningBalance,
+    claimAll,
+    claimAllPending,
+    claimAllProgress,
+    claimAllResult,
+  };
 }

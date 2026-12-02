@@ -308,6 +308,7 @@ function SettledMarketCard({
   claimError,
   claimResult,
   showClaimStatus,
+  winningBalance,
 }: {
   market: LiveMarket;
   t: Theme;
@@ -316,6 +317,10 @@ function SettledMarketCard({
   claimError: ClaimError | null;
   claimResult: ClaimResult | null;
   showClaimStatus: boolean;
+  // User's winning-side token balance. null = unknown (no burner / not
+  // loaded yet) — show the button. 0 = no winning shares — hide it, so a
+  // claimed market's button disappears instead of staying clickable.
+  winningBalance: number | null;
 }) {
   const card: CSSProperties = { background: t.card, border: `1px solid ${t.border}`, borderRadius: 18, padding: 20 };
   const won = market.winningSide === 1;
@@ -344,24 +349,26 @@ function SettledMarketCard({
       <div style={{ textAlign: "right" }} className="fm-settled-pay">
         <div style={{ fontSize: 14, fontWeight: 700, color: won ? t.greenText : t.redText }}>1 mUSDC / winning share</div>
         <div style={{ fontSize: 12, color: t.muted }}>via claimWinnings</div>
-        <button
-          onClick={() => onClaim(market.marketPda)}
-          disabled={claimPending}
-          style={{
-            marginTop: 8,
-            padding: "8px 16px",
-            borderRadius: 999,
-            border: "none",
-            background: PURPLE,
-            color: "#fff",
-            fontSize: 13,
-            fontWeight: 700,
-            cursor: claimPending ? "not-allowed" : "pointer",
-            opacity: claimPending ? 0.7 : 1,
-          }}
-        >
-          {claimPending ? "Claiming…" : "Claim"}
-        </button>
+        {winningBalance !== 0 && (
+          <button
+            onClick={() => onClaim(market.marketPda)}
+            disabled={claimPending}
+            style={{
+              marginTop: 8,
+              padding: "8px 16px",
+              borderRadius: 999,
+              border: "none",
+              background: PURPLE,
+              color: "#fff",
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: claimPending ? "not-allowed" : "pointer",
+              opacity: claimPending ? 0.7 : 1,
+            }}
+          >
+            {claimPending ? "Claiming…" : "Claim"}
+          </button>
+        )}
         {showClaimStatus && claimError && (
           <p style={{ marginTop: 8, fontSize: 12, color: t.redText, textAlign: "left" }}>
             Claim failed: {claimError.message} {claimError.code && `(${claimError.code})`}
@@ -441,7 +448,7 @@ export default function Home() {
   const { market: liveMarket, settled, loading: marketLoading, error: marketError } = useLiveMarket();
   const { yesPrice, loading: oddsLoading } = useMarketOdds(liveMarket);
   const { execute: executeSwap, pending: swapPending, error: swapError, result: swapResult, clearResult: clearSwapResult } = useSwap();
-  const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult } = useClaim();
+  const { execute: executeClaim, pending: claimPending, error: claimError, result: claimResult, clearResult: clearClaimResult, winningBalance, claimAll: executeClaimAll, claimAllPending, claimAllProgress, claimAllResult } = useClaim();
 
   // Preview from the SAME quote the execution uses (quoteSwap on the AMM
   // curve, incl. price impact + 2% fee). The old marginal-price preview
@@ -489,6 +496,35 @@ export default function Home() {
     setLastClaimPda(marketPda.toBase58());
     await executeClaim(marketPda);
   };
+
+  // Claim every settled market with winning shares, in one tap.
+  const handleClaimAll = async () => {
+    await executeClaimAll(settled.map((m) => ({ marketPda: m.marketPda, winningSide: m.winningSide })));
+  };
+
+  // Winning-share balance per settled market — the Claim button only shows
+  // when the burner actually holds winning shares; after a claim the
+  // shares are burned, the balance reads 0 and the button disappears.
+  // Re-checked only when the settled set changes or a claim finishes
+  // (not on every 15s poll — balances only change on trade/claim).
+  const [claimable, setClaimable] = useState<Record<string, number | null>>({});
+  const settledPdas = settled.map((m) => m.marketPda.toBase58()).join(",");
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (settled.length === 0) return;
+      const entries: [string, number | null][] = [];
+      for (const m of settled) {
+        entries.push([m.marketPda.toBase58(), await winningBalance(m.marketPda, m.winningSide)]);
+      }
+      if (!cancelled) setClaimable(Object.fromEntries(entries));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // settledPdas (not settled) keeps this from re-running on every poll.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settledPdas, claimResult, claimAllResult, winningBalance]);
 
   const onCat = (name: string) => {
     setCat(name);
@@ -723,7 +759,34 @@ export default function Home() {
         {/* ---- Just settled (real chain data) ---- */}
         <div style={sectionHead}>
           <h2 style={sectionTitle}>Just settled</h2>
+          {settled.length > 0 && (
+            <button
+              onClick={handleClaimAll}
+              disabled={claimAllPending || claimPending}
+              style={{
+                padding: "8px 16px",
+                borderRadius: 999,
+                border: "none",
+                background: PURPLE,
+                color: "#fff",
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: claimAllPending || claimPending ? "not-allowed" : "pointer",
+                opacity: claimAllPending || claimPending ? 0.7 : 1,
+              }}
+            >
+              {claimAllPending ? `Claiming ${claimAllProgress.done}/${claimAllProgress.total}…` : "Claim All"}
+            </button>
+          )}
         </div>
+        {claimAllResult && (
+          <p style={{ fontSize: 13, color: t.muted, marginTop: 8 }}>
+            {claimAllResult.claimed > 0
+              ? `✅ Claimed ${claimAllResult.claimed} market${claimAllResult.claimed > 1 ? "s" : ""}, ${claimAllResult.totalUsdc.toFixed(2)} mUSDC total.`
+              : "Nothing to claim — no winning shares in these markets."}
+            {claimAllResult.failed.length > 0 && ` ${claimAllResult.failed.length} failed: ${claimAllResult.failed[0].message}`}
+          </p>
+        )}
         {settled.length > 0 ? (
           settled.map((m) => (
             <SettledMarketCard
@@ -731,10 +794,11 @@ export default function Home() {
               market={m}
               t={t}
               onClaim={handleClaim}
-              claimPending={claimPending}
+              claimPending={claimPending && lastClaimPda === m.marketPda.toBase58()}
               claimError={claimError}
               claimResult={claimResult}
               showClaimStatus={lastClaimPda === m.marketPda.toBase58()}
+              winningBalance={claimable[m.marketPda.toBase58()] ?? null}
             />
           ))
         ) : (
