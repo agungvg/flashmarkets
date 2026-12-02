@@ -477,7 +477,7 @@ export default function Home() {
   const lbRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
 
-  const { market: liveMarket, settled, settledTotal, loading: marketLoading, error: marketError } = useLiveMarket(undefined, settledLimit);
+  const { market: liveMarket, settled, settledTotal, loading: marketLoading, error: marketError, refresh: refreshMarket } = useLiveMarket(undefined, settledLimit);
   // The open market leads the history list with a LIVE status, so its
   // status is visible immediately instead of only after it settles (~5 min).
   const historyList =
@@ -526,8 +526,16 @@ export default function Home() {
   // Handle trade execution
   const handleTrade = async () => {
     if (!liveMarket) return;
-    await executeSwap(liveMarket.market, liveMarket.marketPda, side, amount);
+    await executeSwap(liveMarket.marketPda, side, amount);
   };
+
+  // After a trade lands, refresh the feed immediately so the preview and
+  // odds show the post-trade price instead of the pre-trade snapshot for
+  // up to 15s (the stale preview is what made the next trade's quote
+  // look right while the on-chain price had already moved).
+  useEffect(() => {
+    if (swapResult) refreshMarket();
+  }, [swapResult, refreshMarket]);
 
   // Handle claim execution
   const handleClaim = async (marketPda: PublicKey) => {

@@ -18,7 +18,7 @@ import {
 } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction } from "@solana/spl-token";
 import { PmAmmClient } from "@pm-amm/sdk";
-import type { MarketAccount, SwapDirection } from "@pm-amm/sdk";
+import type { SwapDirection } from "@pm-amm/sdk";
 import { quoteSwap, minOutput } from "@/lib/pm-amm/pm-amm-helpers";
 import { PROGRAM_ID, MUSDC_MINT, RPC_URL } from "@/lib/constants";
 
@@ -47,13 +47,21 @@ export function useSwap() {
   /**
    * Execute a swap. The signer must already be in localStorage as `fm-burner`.
    *
-   * @param market  — LiveMarket from useLiveMarket
-   * @param side    — "yes" | "no"
+   * The market is re-read fresh from the chain inside this function — the
+   * caller must NOT pass a cached market snapshot. (The old signature took
+   * the feed's `MarketAccount`, up to 15s stale; after the user's own
+   * previous trade the pool has moved hard — a $25 buy on a 50-mUSDC pool
+   * shifts the YES price a lot — so a quote from the stale snapshot
+   * over-promises and the on-chain swap fails SlippageExceeded 6007.
+   * Proven 2026-12-02: Lyso's $25 buy succeeded, the immediate $50 retry
+   * failed 0x1777 with the stale 74¢/67.3-share preview still on screen.)
+   *
+   * @param marketPda   — the market to trade on
+   * @param side        — "yes" | "no"
    * @param amountInHuman — amount in human mUSDC units (e.g. 25)
    */
   const execute = useCallback(
     async (
-      market: MarketAccount,
       marketPda: PublicKey,
       side: "yes" | "no",
       amountInHuman: number,
@@ -95,11 +103,9 @@ export function useSwap() {
           side === "yes" ? "usdcToYes" : "usdcToNo";
         const amountInRaw = Math.floor(amountInHuman * 1_000_000); // human → raw
 
-        // 4. Get a live quote + minOutput
-        const quote = quoteSwap(market, direction, amountInRaw);
-        const minOutRaw = minOutput(quote);
-
-        // 5. Build the swap transaction
+        // 4. Set up the client, then re-read the market FRESH from the
+        // chain and quote from that — never from a cached snapshot (see
+        // the docstring above: stale reserves → SlippageExceeded 6007).
         const client = PmAmmClient.fromProvider(
           {
             connection: conn,
@@ -117,6 +123,11 @@ export function useSwap() {
           PROGRAM_ID,
           MUSDC_MINT,
         );
+
+        const freshMarket = await client.fetchMarket(marketPda);
+        if (!freshMarket) throw new Error("Market not found on-chain — it may have just settled; wait for the next one.");
+        const quote = quoteSwap(freshMarket, direction, amountInRaw);
+        const minOutRaw = minOutput(quote);
 
         // Ensure the user's YES and NO token accounts exist.
         // The swap instruction does NOT auto-create them: a fresh burner
@@ -190,13 +201,23 @@ export function useSwap() {
           avgPrice: quote.avgPrice,
         });
       } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e);
-        // Extract pm-AMM error code if present
-        const codeMatch = msg.match(/SlippageExceeded|AccountNotInitialized|InsufficientFunds|0x[0-9a-f]+/i);
-        setError({
-          message: msg,
-          code: codeMatch ? codeMatch[0] : undefined,
-        });
+        const raw = e instanceof Error ? e.message : String(e);
+        // The full simulation dump (with all program logs) stays in the
+        // console — the screen only ever shows one short human line.
+        // (Before this, the raw dump filled the whole Trade card.)
+        console.error("[useSwap] swap failed:", raw);
+        const codeMatch = raw.match(/SlippageExceeded|AccountNotInitialized|InsufficientFunds|0x[0-9a-f]+/i);
+        const code = codeMatch ? codeMatch[0] : undefined;
+        let message: string;
+        if (/SlippageExceeded|0x1777/i.test(raw)) {
+          message =
+            "Slippage exceeded — the price moved since the quote. Tap Trade again for a fresh price, or try a smaller amount.";
+        } else if (/AccountNotInitialized|0xbc4/i.test(raw)) {
+          message = "A token account is missing — tap Fund in the wallet panel first, then try again.";
+        } else {
+          message = raw.length > 200 ? raw.slice(0, 200) + "…" : raw;
+        }
+        setError({ message, code });
       } finally {
         setPending(false);
       }
