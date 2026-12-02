@@ -1,3 +1,5 @@
+![FlashMarkets logo](flashmarkets-logo-lockup.png)
+
 # FlashMarkets
 
 A new 5-minute SOL-price prediction market every 5 minutes, created and auto-resolved by machines. No human in the loop.
