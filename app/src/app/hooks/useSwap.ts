@@ -147,7 +147,7 @@ export function useSwap() {
         // (fewer RPC calls = fewer chances to trip the 429 limit).
         const ataList = [userYesAta, userNoAta];
         const ataMints = [yesMint, noMint];
-        const ataInfos = await withRpcRetry(() => conn.getMultipleAccounts(ataList));
+        const ataInfos = await withRpcRetry(() => conn.getMultipleAccountsInfo(ataList));
         const ataIxs = [];
         for (const [i, ata] of ataList.entries()) {
           if (!ataInfos[i]) {

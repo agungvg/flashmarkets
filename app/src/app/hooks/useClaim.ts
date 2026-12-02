@@ -128,7 +128,7 @@ export function useClaim() {
     const userNoAta = getAssociatedTokenAddressSync(noMint, kp.publicKey);
     const ataList = [userYesAta, userNoAta, userCollateralAta];
     const ataMints = [yesMint, noMint, MUSDC_MINT];
-    const ataInfos = await withRpcRetry(() => conn.getMultipleAccounts(ataList));
+    const ataInfos = await withRpcRetry(() => conn.getMultipleAccountsInfo(ataList));
     const ataIxs = [];
     for (const [i, ata] of ataList.entries()) {
       if (!ataInfos[i]) {
