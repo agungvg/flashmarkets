@@ -252,14 +252,16 @@ async function fetchActiveMarketFromChain(
   const bestPda = livePda ?? endedPda;
   if (!bestPda) return null;
 
-  // One RPC call: full decode of the chosen market only.
+  // One RPC call: full decode of the chosen market only. Retried on 429,
+  // and a read failure THROWS instead of returning null — without this,
+  // one rate-limited read cleared the featured card to "No live market
+  // right now" and the Trade panel's holdings to 0.00 (proven 2026-12-02
+  // in the fresh-browser E2E: the first sell attempt 429'd and the Live
+  // view briefly showed no market + "You hold: 0.00 YES shares", while
+  // Positions still showed the full 18.27). Throwing lets the poll keep
+  // the last good market and back off instead of flashing an empty state.
   const client = PmAmmClient.readOnly(conn, PROGRAM_ID, MUSDC_MINT);
-  let m: MarketAccount | null = null;
-  try {
-    m = await client.fetchMarket(bestPda);
-  } catch {
-    return null;
-  }
+  const m = await withRpcRetry(() => client.fetchMarket(bestPda), { attempts: 2 });
   if (!m) return null;
 
   const endTs = m.endTs.toNumber();

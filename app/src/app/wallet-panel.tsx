@@ -51,6 +51,11 @@ export default function WalletPanel({
   const [loading, setLoading] = useState(false);
   const [funding, setFunding] = useState(false);
   const [msg, setMsg] = useState<string>("");
+  // The faucet's mint tx — the panel used to show no tx link at all for
+  // Fund (the faucet DOES return `signature`; it was ignored). A fresh
+  // browser E2E (2026-12-02) showed the gap: the only "fund tx" anyone
+  // could quote was invented, because the UI never displayed one.
+  const [fundTx, setFundTx] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const fetchBalances = useCallback(async (pubkey: string) => {
@@ -133,6 +138,11 @@ export default function WalletPanel({
         notes.push(
           `+${body.amount ?? 1000} mUSDC${solFromFaucet > 0 ? ` + ${solFromFaucet} SOL` : ""}.`,
         );
+        // The faucet returns the mint tx signature — keep it so the panel
+        // can link it (before this, Fund showed no tx at all).
+        if (typeof body.signature === "string" && body.signature) {
+          setFundTx(body.signature);
+        }
       }
       // Leg 2: SOL. The RPC airdrop is CLOSED on devnet (410 Gone —
       // "The RPC faucet is closed on this cluster"), and the web faucet
@@ -319,6 +329,11 @@ export default function WalletPanel({
 
         {msg && (
           <p style={{ fontSize: 13, color: t.muted, margin: "12px 0 0", lineHeight: 1.5 }}>{msg}</p>
+        )}
+        {fundTx && (
+          <p style={{ fontSize: 12, color: t.muted, margin: "6px 0 0" }}>
+            Tx: <a href={`https://solscan.io/tx/${fundTx}?cluster=devnet`} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{fundTx.slice(0, 12)}…{fundTx.slice(-8)}</a>
+          </p>
         )}
         <p style={{ fontSize: 12, color: t.muted, margin: "14px 0 0", lineHeight: 1.5 }}>
           The on-chain buy opens with Day 3 (pm-AMM swap + RPC proxy). Your
