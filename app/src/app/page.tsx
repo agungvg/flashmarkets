@@ -32,6 +32,7 @@ import { PublicKey } from "@solana/web3.js";
 import LivePricePanel from "./live-price";
 import WalletPanel from "./wallet-panel";
 import { useLiveMarket, useMarketOdds, type LiveMarket } from "./hooks/useLiveMarket";
+import { usePositions } from "./hooks/usePositions";
 import { useSwap } from "./hooks/useSwap";
 import { useClaim, type ClaimError, type ClaimResult } from "./hooks/useClaim";
 import { DARK, LIGHT, PURPLE, type Theme } from "./theme";
@@ -483,6 +484,9 @@ export default function Home() {
   const navRef = useRef<HTMLElement | null>(null);
 
   const { market: liveMarket, settled, settledTotal, settledAll, loading: marketLoading, error: marketError, refresh: refreshMarket } = useLiveMarket(undefined, SETTLED_PAGE_SIZE, (settledPage - 1) * SETTLED_PAGE_SIZE);
+  // My Positions — the burner's on-chain YES/NO holdings (the 3 buys that
+  // "didn't appear" lived only here: no view showed them before).
+  const { positions, loading: positionsLoading, refresh: refreshPositions } = usePositions(burnerPk, liveMarket, settledAll);
   // The open market leads the history list with a LIVE status, so its
   // status is visible immediately instead of only after it settles (~5 min).
   const historyList =
@@ -647,7 +651,7 @@ export default function Home() {
   const sectionTitle: CSSProperties = { fontSize: 20, fontWeight: 800, margin: 0 };
   const viewAll: CSSProperties = { background: "transparent", border: "none", padding: 0, color: t.purpleLight, fontSize: 14, fontWeight: 700, cursor: "pointer" };
 
-  const cats = ["Watchlist", "Trending", "Live", "Crypto", "Up or Down", "SOL Price", "Leaderboard"];
+  const cats = ["Watchlist", "Trending", "Live", "Positions", "Crypto", "Up or Down", "SOL Price", "Leaderboard"];
 
   return (
     <div style={page}>
@@ -944,6 +948,74 @@ export default function Home() {
               <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>The keeper creates and resolves markets every 5 minutes.</div>
             </div>
           </div>
+        )}
+        </>
+        )}
+
+        {/* ---- My Positions (burner holdings, read on-chain) ---- */}
+        {cat === "Positions" && (
+        <>
+        <div style={sectionHead}>
+          <h2 style={sectionTitle}>My Positions</h2>
+          <span style={{ fontSize: 13, color: t.muted }}>{positions.length > 0 ? `${positions.length} position${positions.length > 1 ? "s" : ""}` : ""}</span>
+        </div>
+        <p style={{ color: t.muted, fontSize: 13, margin: "10px 0 0" }}>
+          Every YES/NO share this burner wallet holds, read on-chain. Live rows show what the shares pay if that side wins.
+        </p>
+        {!burnerPk ? (
+          <div style={{ ...card, marginTop: 12 }}>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>No burner wallet yet</div>
+            <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>Tap Get Started to create one — your buys will show up here.</div>
+          </div>
+        ) : positionsLoading && positions.length === 0 ? (
+          <p style={{ color: t.muted, fontSize: 14, marginTop: 12 }}>Loading positions…</p>
+        ) : positions.length === 0 ? (
+          <div style={{ ...card, marginTop: 12 }}>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>No positions yet</div>
+            <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>Buy YES or NO on the Live market and the shares will show up here.</div>
+            <button onClick={() => onCat("Live")} style={{ marginTop: 10, background: PURPLE, color: "#fff", border: "none", borderRadius: 999, padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>Go to Live ›</button>
+          </div>
+        ) : (
+          positions.map((p) => {
+            const pda58 = p.marketPda.toBase58();
+            const won = p.resolved && ((p.side === "yes" && p.winningSide === 1) || (p.side === "no" && p.winningSide === 2));
+            const lost = p.resolved && !won;
+            const isClaiming = claimPending && lastClaimPda === pda58;
+            return (
+              <div key={`${pda58}:${p.side}`} style={{ ...card, marginTop: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ ...chip, background: p.isLive ? "rgba(229,72,77,0.16)" : won ? "rgba(46,160,67,0.16)" : "rgba(100,100,100,0.16)", color: p.isLive ? "#e5484d" : won ? t.greenText : t.muted, flexShrink: 0 }}>{p.isLive ? "LIVE" : won ? `${p.side.toUpperCase()} WON` : `${p.side.toUpperCase()} LOST`}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 15, fontWeight: 700 }}>SOL &gt; ${p.strike.toFixed(2)} — {p.side.toUpperCase()} {p.shares.toFixed(2)} shares</div>
+                    <div style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
+                      {p.isLive ? (
+                        <>worth <b style={{ color: t.greenText }}>${p.shares.toFixed(2)}</b> if {p.side.toUpperCase()} wins · $0 if {p.side === "yes" ? "NO" : "YES"} wins</>
+                      ) : won ? (
+                        <>worth <b style={{ color: t.greenText }}>${p.shares.toFixed(2)}</b> — claimable now</>
+                      ) : (
+                        <>worth $0 — {p.winningSide === 1 ? "YES" : "NO"} won this market</>
+                      )}
+                    </div>
+                  </div>
+                  {won && (
+                    <button
+                      onClick={() => handleClaim(p.marketPda)}
+                      disabled={claimPending || claimAllPending}
+                      style={{ padding: "8px 16px", borderRadius: 999, border: "none", background: PURPLE, color: "#fff", fontSize: 13, fontWeight: 700, cursor: claimPending || claimAllPending ? "not-allowed" : "pointer", opacity: claimPending || claimAllPending ? 0.7 : 1, flexShrink: 0 }}
+                    >
+                      {isClaiming ? "Claiming…" : "Claim"}
+                    </button>
+                  )}
+                </div>
+                {lastClaimPda === pda58 && claimError && (
+                  <p style={{ marginTop: 8, fontSize: 12, color: t.redText }}>Claim failed: {claimError.message}</p>
+                )}
+                {lastClaimPda === pda58 && claimResult && (
+                  <p style={{ marginTop: 8, fontSize: 12, color: t.greenText }}>✅ Claimed {claimResult.amountUsdc.toFixed(2)} mUSDC — <a href={claimResult.solscanUrl} target="_blank" rel="noopener" style={{ color: t.purpleLight }}>{claimResult.signature.slice(0, 12)}…{claimResult.signature.slice(-8)}</a></p>
+                )}
+              </div>
+            );
+          })
         )}
         </>
         )}

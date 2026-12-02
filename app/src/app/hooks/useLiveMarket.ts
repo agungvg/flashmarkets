@@ -103,6 +103,12 @@ function computeYesPrice(reserveYes: number, reserveNo: number, lEff: number): n
  * resolved-NO one — endTs/startTs/resolved/winningSide all matched):
  *   startTs i64 @176, endTs i64 @184, resolved bool @312, winningSide u8 @313,
  *   authority Pubkey @8 (32 bytes, after the 8-byte discriminator).
+ * Mint/name offsets verified 2026-12-02 by scanning raw bytes for the
+ * SDK-decoded mints of GC9xYsNo: yesMint Pubkey @80, noMint Pubkey @112,
+ * name [u8; 64] @315 (NUL-padded, "SOL > $72.28 @<unixTs>").
+ * Mints + name are decoded ONLY for keeper markets — foreign accounts are
+ * skipped right after the authority check, so the 2,500-account poll stays
+ * cheap.
  *
  * WHY THIS EXISTS: the program now holds 2,513 market accounts. The old code
  * called client.fetchMarket() once PER account (2,513 sequential RPC
@@ -119,21 +125,31 @@ function decodeMarketBasics(
   resolved: boolean;
   winningSide: number;
   authority: string;
+  yesMint?: string;
+  noMint?: string;
+  name?: string;
+  strike?: number;
 } | null {
   try {
     if (!data || data.length < 314) return null;
-    const view = new DataView(
-      (data as Uint8Array).buffer,
-      (data as Uint8Array).byteOffset,
-      (data as Uint8Array).byteLength,
-    );
-    const authority = new PublicKey((data as Uint8Array).subarray(8, 40)).toBase58();
-    return {
+    const bytes = data as Uint8Array;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const authority = new PublicKey(bytes.subarray(8, 40)).toBase58();
+    const base = {
       startTs: Number(view.getBigInt64(176, true)),
       endTs: Number(view.getBigInt64(184, true)),
       resolved: view.getUint8(312) !== 0,
       winningSide: view.getUint8(313),
       authority,
+    };
+    if (authority !== KEEPER_AUTHORITY) return base;
+    const name = bufferToName(Array.from(bytes.subarray(315, 379)));
+    return {
+      ...base,
+      yesMint: new PublicKey(bytes.subarray(80, 112)).toBase58(),
+      noMint: new PublicKey(bytes.subarray(112, 144)).toBase58(),
+      name,
+      strike: extractStrike(name),
     };
   } catch {
     return null;
@@ -297,6 +313,19 @@ async function fetchActiveMarketFromChain(
   return { market: live, pda: bestPda };
 }
 
+/** Every settled keeper market, decoded locally from the poll's raw bytes
+ * (no per-market fetch): PDA + winning side + YES/NO mints + name/strike.
+ * Claim All scans this; the Positions tab reads balances from it. */
+export interface SettledMarketRef {
+  marketPda: PublicKey;
+  winningSide: number;
+  yesMint: string;
+  noMint: string;
+  name: string;
+  strike: number;
+  endTs: number;
+}
+
 /**
  * Fetch settled (resolved but unclaimed or just historical) markets.
  * Returns the `limit` resolved markets starting at `offset`, sorted by
@@ -317,23 +346,23 @@ async function fetchSettledMarkets(
 ): Promise<{
   markets: LiveMarket[];
   total: number;
-  all: { marketPda: PublicKey; winningSide: number }[];
+  all: SettledMarketRef[];
 }> {
   if (!accounts || accounts.length === 0) return { markets: [], total: 0, all: [] };
 
   const nowSecs = Math.floor(Date.now() / 1000);
 
   // Select locally from the raw bytes: resolved markets, newest first.
-  const picked: { pubkey: PublicKey; endTs: number; winningSide: number }[] = [];
+  const picked: { pubkey: PublicKey; endTs: number; winningSide: number; yesMint: string; noMint: string; name: string; strike: number }[] = [];
   for (const { pubkey, account } of accounts) {
     const basics = decodeMarketBasics(account.data);
     if (!basics || !basics.resolved) continue;
     // Only the keeper's own markets.
     if (basics.authority !== KEEPER_AUTHORITY) continue;
-    picked.push({ pubkey, endTs: basics.endTs, winningSide: basics.winningSide });
+    picked.push({ pubkey, endTs: basics.endTs, winningSide: basics.winningSide, yesMint: basics.yesMint ?? "", noMint: basics.noMint ?? "", name: basics.name ?? "", strike: basics.strike ?? 0 });
   }
   picked.sort((a, b) => b.endTs - a.endTs);
-  const all = picked.map(({ pubkey, winningSide }) => ({ marketPda: pubkey, winningSide }));
+  const all: SettledMarketRef[] = picked.map(({ pubkey, winningSide, yesMint, noMint, name, strike, endTs }) => ({ marketPda: pubkey, winningSide, yesMint, noMint, name, strike, endTs }));
   const chosen = picked.slice(offset, offset + limit);
   if (chosen.length === 0) return { markets: [], total: picked.length, all };
 
@@ -414,9 +443,9 @@ export function useLiveMarket(rpcUrl = PUBLIC_RPC, settledLimit = 5, settledOffs
   const [market, setMarket] = useState<LiveMarket | null>(null);
   const [settled, setSettled] = useState<LiveMarket[]>([]);
   const [settledTotal, setSettledTotal] = useState(0);
-  // Every settled keeper market (PDA + winning side, newest first) —
-  // Claim All scans this, not just the page on screen.
-  const [settledAll, setSettledAll] = useState<{ marketPda: PublicKey; winningSide: number }[]>([]);
+  // Every settled keeper market (PDA + winning side + mints + name, newest
+  // first) — Claim All scans this, not just the page on screen.
+  const [settledAll, setSettledAll] = useState<SettledMarketRef[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

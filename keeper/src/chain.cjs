@@ -63,6 +63,25 @@ async function makeChainDeps(cfg, stateFile) {
 
   const log = (m) => console.log(`[keeper ${new Date().toISOString()}] ${m}`);
 
+  // Persist the faucet throttle timestamp (success OR 429) so the next
+  // re-check is in an hour, not on the next 30s tick. Before this fix the
+  // 429 path never updated the timestamp: the keeper POSTed the faucet
+  // every tick (~120 pointless 429s/hour, seen in stream-day4d.log).
+  function persistFaucetTs(nowSecs) {
+    store.state.lastFaucetTs = nowSecs;
+    // Merge into the FRESH on-disk state and write atomically: the engine
+    // may have saved a newer active market since startup, and a raw
+    // write of our startup snapshot would wipe it (restart -> double-create).
+    let current = {};
+    try {
+      current = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    } catch {}
+    current.lastFaucetTs = nowSecs;
+    const tmp = `${stateFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(current, null, 2));
+    fs.renameSync(tmp, stateFile);
+  }
+
   // Faucet re-check (max once per hour, §1f). Returns true if faucet was called.
   async function maybeFaucet(nowSecs) {
     if (nowSecs - (store.state.lastFaucetTs || 0) < 3600) return false;
@@ -76,26 +95,15 @@ async function makeChainDeps(cfg, stateFile) {
       const body = await res.json();
       if (!res.ok) {
         log(`faucet ${res.status}: ${body.error || body}`);
-        // On 429 we just wait; the next tick will retry after an hour.
+        // A 429 means "already used, try again later" — throttle for an
+        // hour instead of retrying on the next 30s tick.
+        persistFaucetTs(nowSecs);
         return false;
       }
       // Confirm via HTTP polling (public RPC WS has SSL issues in this env).
       await confirmHttp(connection, body.signature);
       if (body.sol) log(`faucet also sent ${body.sol} devnet SOL`);
-      // Update the throttle timestamp IN MEMORY too — without this, every
-      // 30s tick re-called the faucet until it 429'd (1/hour limit).
-      store.state.lastFaucetTs = nowSecs;
-      // Merge into the FRESH on-disk state and write atomically: the engine
-      // may have saved a newer active market since startup, and a raw
-      // write of our startup snapshot would wipe it (restart -> double-create).
-      let current = {};
-      try {
-        current = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-      } catch {}
-      current.lastFaucetTs = nowSecs;
-      const tmp = `${stateFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(current, null, 2));
-      fs.renameSync(tmp, stateFile);
+      persistFaucetTs(nowSecs);
       log(`faucet ok: ${body.amount} mUSDC, sol=${body.sol || 0}`);
       return true;
     } catch (e) {
